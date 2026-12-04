@@ -12,9 +12,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.security import get_optional_subject, require_admin
+from app.core.security import (
+    INVIGILATOR_ROLES,
+    consume_ws_ticket,
+    get_optional_subject,
+    get_subject_institute_id,
+    is_super_admin_subject,
+    require_invigilator,
+    require_student,
+    require_tenant_institute_id,
+)
 from app.db.models import ExamLog, ExamSession, Student
 from app.db.session import get_db
+from app.services.audit_service import record_audit_log
 
 router = APIRouter(prefix="/v1/proctor", tags=["proctoring"])
 settings = get_settings()
@@ -146,53 +156,46 @@ async def ingest_violation_log(
     payload: ViolationPayload,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    subject: dict[str, Any] | None = Depends(get_optional_subject),
+    subject: dict[str, Any] = Depends(require_student),
 ) -> dict[str, Any]:
     """
-    Ingests client-side proctoring violation logs.
+    Ingests authenticated student proctoring violation logs.
+    - Validates student identity from JWT claims (prevents spoofing)
     - Validates lightweight metadata & compressed snapshot (<=50KB)
     - Verifies Trust Score server-side against tampering
-    - Checks auto-termination threshold (< 30% score or > 3 unapproved exits)
-    - Broadcasts live alert to connected examiner review dashboards
+    - Checks auto-termination threshold (<= 30% score or >= 3 unapproved exits)
+    - Broadcasts live alert to tenant-authorized examiner SSE channels
     """
     now = datetime.now(timezone.utc)
     client_ip = request.client.host if request.client else "unknown"
 
-    # 1. Resolve Candidate & Session
-    student = None
-    session = None
-
-    # Resolve student by candidateId (could be roll_no, email, or numeric/UUID id)
-    cand_id_str = str(payload.candidateId).strip()
-    if cand_id_str.isdigit():
-        result = await db.execute(select(Student).where(Student.id == int(cand_id_str)))
-        student = result.scalar_one_or_none()
-    
+    student_id = int(subject["student_id"])
+    token_institute_id = get_subject_institute_id(subject)
+    token_session_id = subject.get("session_id")
+    student = await db.get(Student, student_id)
     if not student:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Authenticated student record not found.",
+        )
+
+    institute_id = student.institute_id if student.institute_id is not None else token_institute_id
+
+    # Resolve active exam session strictly owned by this student
+    session = None
+    target_sid = token_session_id or (int(payload.sessionId) if payload.sessionId and str(payload.sessionId).isdigit() else None)
+    if target_sid:
         result = await db.execute(
-            select(Student).where(
-                (Student.email == cand_id_str) | (Student.roll_no == cand_id_str)
+            select(ExamSession).where(
+                ExamSession.id == int(target_sid),
+                ExamSession.student_id == student_id,
             )
         )
-        student = result.scalar_one_or_none()
-
-    # Fallback to subject if authenticated
-    if not student and subject and subject.get("student_id"):
-        result = await db.execute(select(Student).where(Student.id == int(subject["student_id"])))
-        student = result.scalar_one_or_none()
-
-    student_id = student.id if student else 1  # Fallback for dev/mock test
-
-    # Find active exam session
-    if payload.sessionId and str(payload.sessionId).isdigit():
-        result = await db.execute(
-            select(ExamSession).where(ExamSession.id == int(payload.sessionId))
-        )
         session = result.scalar_one_or_none()
-    elif student:
+    if not session:
         result = await db.execute(
             select(ExamSession)
-            .where(ExamSession.student_id == student.id, ExamSession.end_time.is_(None))
+            .where(ExamSession.student_id == student_id, ExamSession.end_time.is_(None))
             .order_by(ExamSession.start_time.desc())
             .limit(1)
         )
@@ -200,27 +203,20 @@ async def ingest_violation_log(
 
     # 2. Fetch Historical Violations for Accurate Server-Side Trust Score Recalculation
     hist_result = await db.execute(
-        select(ExamLog.event_type)
-        .where(ExamLog.student_id == student_id)
+        select(ExamLog.event_type).where(ExamLog.student_id == student_id)
     )
     existing_events = [row[0] for row in hist_result.fetchall()]
-    
-    # Calculate counts including incoming violation
+
     violation_counts: dict[str, int] = {}
     for ev in existing_events + [payload.violationType]:
         violation_counts[ev] = violation_counts.get(ev, 0) + 1
 
-    # Server-verified trust score
     verified_trust_score = calculate_trust_score(violation_counts)
 
-    # Detect tampering if client claimed significantly higher score
     tampering_detected = False
     if payload.currentScore is not None and (payload.currentScore - verified_trust_score) > 15:
         tampering_detected = True
 
-    # 3. Check Auto-Termination Conditions (PRD Section 1 & 2)
-    # Condition A: Trust score drops below critical threshold (30%)
-    # Condition B: Unapproved fullscreen exits >= 3
     exit_count = violation_counts.get("FULLSCREEN_EXIT", 0)
     is_auto_terminated = False
     termination_reason = None
@@ -232,12 +228,17 @@ async def ingest_violation_log(
         is_auto_terminated = True
         termination_reason = f"Maximum allowed fullscreen exits reached ({exit_count}/3)."
 
-    if is_auto_terminated and session and session.end_time is None:
-        session.end_time = now
+    if session:
+        session.trust_score = verified_trust_score
+        if institute_id is None and session.institute_id is not None:
+            institute_id = session.institute_id
+        if is_auto_terminated and session.end_time is None:
+            session.end_time = now
+            session.status = "TERMINATED"
 
     # 4. Persist Violation Log to Database
     details_dict = {
-        "candidateId": payload.candidateId,
+        "candidateId": str(student.roll_no or student.id),
         "examId": payload.examId,
         "confidence": payload.confidence,
         "snapshot": payload.snapshot,
@@ -251,6 +252,8 @@ async def ingest_violation_log(
     }
 
     log_entry = ExamLog(
+        institute_id=institute_id,
+        exam_id=session.exam_id if session else None,
         student_id=student_id,
         session_id=session.id if session else None,
         event_type=payload.violationType,
@@ -261,10 +264,11 @@ async def ingest_violation_log(
     await db.commit()
     await db.refresh(log_entry)
 
-    # 5. Broadcast Real-Time Alert to Connected Admin/Examiner Streams
+    # 5. Broadcast Real-Time Alert to Authorized Admin/Examiner Streams
     event_payload = {
         "id": log_entry.id,
-        "candidateId": payload.candidateId,
+        "instituteId": institute_id,
+        "candidateId": str(student.roll_no or student.id),
         "examId": payload.examId,
         "sessionId": session.id if session else None,
         "timestamp": now.isoformat(),
@@ -290,21 +294,14 @@ async def ingest_violation_log(
     }
 
 
-# ---------------------------------------------------------------------------
-# API ROUTE: Candidate Session Audit Report (Timeline + Snapshots)
-# ---------------------------------------------------------------------------
 @router.get("/sessions/{session_id}/report")
 async def get_candidate_session_report(
     session_id: int,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_invigilator),
 ) -> dict[str, Any]:
     """
-    Returns full candidate proctoring audit trail:
-    - Trust Score & breakdown
-    - Flagged violation timeline
-    - Base64 WebP proof snapshots
-    - Hardware/Environment details
+    Returns full candidate proctoring audit trail (strictly tenant-scoped).
     """
     session_result = await db.execute(
         select(ExamSession).where(ExamSession.id == session_id)
@@ -321,6 +318,14 @@ async def get_candidate_session_report(
     )
     student = student_result.scalar_one_or_none()
 
+    tenant_id = require_tenant_institute_id(admin)
+    record_institute_id = session.institute_id or (student.institute_id if student else None)
+    if tenant_id is not None and record_institute_id is not None and record_institute_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Session belongs to another coaching institute.",
+        )
+
     logs_result = await db.execute(
         select(ExamLog)
         .where(ExamLog.session_id == session_id)
@@ -333,7 +338,7 @@ async def get_candidate_session_report(
 
     for log in logs:
         violation_counts[log.event_type] = violation_counts.get(log.event_type, 0) + 1
-        
+
         parsed_details = {}
         if log.details:
             try:
@@ -349,7 +354,7 @@ async def get_candidate_session_report(
             "snapshot": parsed_details.get("snapshot"),
             "currentScore": parsed_details.get("currentScore", 100),
             "penaltyApplied": parsed_details.get("penaltyApplied", DEFAULT_PENALTY_WEIGHTS.get(log.event_type, 10)),
-            "reviewStatus": parsed_details.get("reviewStatus", "PENDING"),
+            "reviewStatus": log.review_status or parsed_details.get("reviewStatus", "PENDING"),
             "examinerNotes": parsed_details.get("examinerNotes"),
             "metadata": parsed_details.get("metadata", {}),
         })
@@ -358,6 +363,7 @@ async def get_candidate_session_report(
 
     return {
         "sessionId": session.id,
+        "instituteId": record_institute_id,
         "candidate": {
             "id": student.id if student else None,
             "name": student.name if student else "Unknown Candidate",
@@ -367,6 +373,8 @@ async def get_candidate_session_report(
         "session": {
             "startTime": session.start_time.isoformat() if session.start_time else None,
             "endTime": session.end_time.isoformat() if session.end_time else None,
+            "status": session.status,
+            "isFrozen": session.is_frozen,
             "ipAddress": session.ip_address,
             "location": session.location,
             "networkIsp": session.network_isp,
@@ -381,27 +389,41 @@ async def get_candidate_session_report(
     }
 
 
-# ---------------------------------------------------------------------------
-# API ROUTE: Examiner Review Action (Verify or Dismiss False Positive)
-# ---------------------------------------------------------------------------
 @router.post("/violations/{violation_id}/review")
 async def review_violation_action(
     violation_id: int,
     payload: ViolationReviewPayload,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_invigilator),
 ) -> dict[str, Any]:
     """
-    Allows examiner to audit flagged events:
-    - Confirm violation
-    - Dismiss as false positive (restores penalty points and recalculates score)
+    Allows examiner to confirm or dismiss flagged events with audit trail.
     """
+    action_clean = payload.action.strip().upper()
+    if action_clean not in {"CONFIRMED", "DISMISSED", "PENDING"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="action must be one of: CONFIRMED, DISMISSED, PENDING.",
+        )
+
     result = await db.execute(select(ExamLog).where(ExamLog.id == violation_id))
     log = result.scalar_one_or_none()
     if not log:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Violation record {violation_id} not found.",
+        )
+
+    tenant_id = require_tenant_institute_id(admin)
+    record_institute_id = log.institute_id
+    if record_institute_id is None:
+        student = await db.get(Student, log.student_id)
+        record_institute_id = student.institute_id if student else None
+    if tenant_id is not None and record_institute_id is not None and record_institute_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Violation belongs to another coaching institute.",
         )
 
     parsed_details = {}
@@ -411,33 +433,61 @@ async def review_violation_action(
         except Exception:
             parsed_details = {}
 
-    parsed_details["reviewStatus"] = payload.action.upper()
+    now = datetime.now(timezone.utc)
+    parsed_details["reviewStatus"] = action_clean
     parsed_details["examinerNotes"] = payload.examinerNotes
-    parsed_details["reviewedAt"] = datetime.now(timezone.utc).isoformat()
+    parsed_details["reviewedAt"] = now.isoformat()
+    parsed_details["reviewedBy"] = str(admin.get("sub") or "admin")
 
+    log.review_status = action_clean
+    log.reviewed_by_user_id = int(admin["user_id"]) if admin.get("user_id") else None
+    log.reviewed_at = now
     log.details = json.dumps(parsed_details, separators=(",", ":"))
+
+    await record_audit_log(
+        db,
+        action="PROCTOR_VIOLATION_REVIEWED",
+        resource_type="exam_log",
+        resource_id=log.id,
+        actor_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
+        actor_identifier=str(admin.get("sub") or "admin"),
+        actor_role=str(admin.get("role") or "admin"),
+        institute_id=record_institute_id,
+        details={"reviewStatus": action_clean, "notes": payload.examinerNotes},
+        ip_address=request.client.host if request.client else None,
+    )
     await db.commit()
 
     return {
         "status": "updated",
         "violationId": violation_id,
-        "reviewStatus": parsed_details["reviewStatus"],
+        "reviewStatus": action_clean,
         "examinerNotes": payload.examinerNotes,
     }
 
 
-# ---------------------------------------------------------------------------
-# API ROUTE: Real-Time SSE Stream for Examiner Live Dashboard
-# ---------------------------------------------------------------------------
 @router.get("/events/stream/{exam_id}")
 async def stream_proctor_events(
     exam_id: str,
     request: Request,
+    ticket: str | None = Query(default=None),
+    subject: dict[str, Any] | None = Depends(get_optional_subject),
 ) -> StreamingResponse:
     """
-    Server-Sent Events (SSE) channel for real-time examiner monitoring.
-    Syncs candidate trust score drops and snapshot alerts live to examiner grid.
+    Authenticated Server-Sent Events (SSE) channel for real-time examiner monitoring.
+    Requires either a single-use WS/SSE ticket or a valid Admin/Invigilator JWT.
     """
+    claims = consume_ws_ticket(ticket) if ticket else subject
+    if not claims or claims.get("role") not in INVIGILATOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to stream live proctoring events.",
+        )
+
+    caller_institute_id = (
+        None if is_super_admin_subject(claims) else get_subject_institute_id(claims)
+    )
+
     queue: asyncio.Queue = asyncio.Queue(maxsize=100)
     if exam_id not in EXAMINER_EVENT_QUEUES:
         EXAMINER_EVENT_QUEUES[exam_id] = []
@@ -445,16 +495,22 @@ async def stream_proctor_events(
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
-            # Send initial connected heartbeat
             yield f"data: {json.dumps({'type': 'CONNECTED', 'examId': exam_id})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    data = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    yield f"data: {data}\n\n"
+                    raw_data = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if caller_institute_id is not None:
+                        try:
+                            parsed = json.loads(raw_data)
+                            ev_inst = parsed.get("instituteId")
+                            if ev_inst is not None and int(ev_inst) != int(caller_institute_id):
+                                continue
+                        except Exception:
+                            pass
+                    yield f"data: {raw_data}\n\n"
                 except asyncio.TimeoutError:
-                    # Keep-alive heartbeat comment
                     yield ": ping\n\n"
         finally:
             if exam_id in EXAMINER_EVENT_QUEUES and queue in EXAMINER_EVENT_QUEUES[exam_id]:

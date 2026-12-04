@@ -124,9 +124,29 @@ async function startPrecheck() {
       return false;
     }
 
-    const cameraOk = await checkCameraPermission();
+    let proctorCfg = {};
+    try {
+      proctorCfg = JSON.parse(localStorage.getItem("examguard_proctor_config") || "{}") || {};
+    } catch (_e) {
+      proctorCfg = {};
+    }
+
+    let cameraOk = true;
+    if (proctorCfg.webcam === false) {
+      precheckState.camera = true;
+      markPrecheckItem("camera", "success", "Not enabled");
+    } else {
+      cameraOk = await checkCameraPermission();
+    }
+
     const locationOk = await checkLocationPermission();
-    const fullscreenOk = cameraOk && locationOk ? await checkFullscreen() : false;
+    let fullscreenOk = true;
+    if (proctorCfg.fullscreen === false) {
+      precheckState.fullscreen = true;
+      markPrecheckItem("fullscreen", "success", "Not enabled");
+    } else {
+      fullscreenOk = cameraOk && locationOk ? await checkFullscreen() : false;
+    }
 
     if (systemOk && cameraOk && locationOk && fullscreenOk) {
       finishPrecheck();

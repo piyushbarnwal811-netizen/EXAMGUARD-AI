@@ -20,18 +20,32 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.security import hash_secret, require_admin, require_super_admin
+from app.core.security import (
+    hash_secret,
+    require_admin,
+    require_super_admin,
+    require_tenant_institute_id,
+)
 from app.db.models import (
+    AuditLog,
+    Batch,
     CodeSubmission,
     CodingContest,
+    Course,
+    Exam,
     ExamLog,
     ExamSession,
     Institute,
+    InstituteMembership,
+    InstituteSettings,
     Question,
     Response,
     Student,
+    Subject,
+    User,
 )
 from app.db.session import get_db
+from app.services.audit_service import record_audit_log
 from app.schemas.coding import ExamHistoryOut
 from app.schemas.student import (
     CsvUploadResult,
@@ -260,6 +274,7 @@ async def _send_invite_jobs(jobs: list[InviteJob]) -> tuple[int, list[InviteFail
 async def _upsert_imported_students(
     rows: list[ImportedStudentRow],
     db: AsyncSession,
+    institute_id: int | None = None,
 ) -> tuple[int, int, list[Student]]:
     emails = [str(row.email) for row in rows]
     existing_by_email: dict[str, Student] = {}
@@ -273,6 +288,11 @@ async def _upsert_imported_students(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Multiple existing students use email {email}.",
             )
+        if institute_id is not None and student.institute_id is not None and student.institute_id != institute_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Student email {email} belongs to another coaching institute.",
+            )
         existing_by_email[email] = student
 
     provided_roll_numbers = [row.roll_no for row in rows if row.roll_no]
@@ -281,9 +301,13 @@ async def _upsert_imported_students(
         roll_result = await db.execute(
             select(Student).where(Student.roll_no.in_(provided_roll_numbers))
         )
-        existing_by_roll = {
-            student.roll_no: student for student in roll_result.scalars().all()
-        }
+        for student in roll_result.scalars().all():
+            if institute_id is not None and student.institute_id is not None and student.institute_id != institute_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Roll number {student.roll_no} belongs to another coaching institute.",
+                )
+            existing_by_roll[student.roll_no] = student
 
     roll_result = await db.execute(select(Student.roll_no))
     reserved_roll_numbers = set(roll_result.scalars().all())
@@ -313,6 +337,8 @@ async def _upsert_imported_students(
             existing.name = row.name
             existing.email = email
             existing.invite_status = "PENDING"
+            if existing.institute_id is None and institute_id is not None:
+                existing.institute_id = institute_id
             if row.roll_no and existing.roll_no != row.roll_no:
                 reserved_roll_numbers.discard(existing.roll_no)
                 existing.roll_no = row.roll_no
@@ -328,6 +354,7 @@ async def _upsert_imported_students(
             reserved_roll_numbers.add(roll_no)
 
         student = Student(
+            institute_id=institute_id,
             roll_no=roll_no,
             name=row.name,
             email=email,
@@ -618,8 +645,10 @@ async def import_students_sheet(
     file: UploadFile = File(...),
     send_invites: bool = Form(True),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ):
+    tenant_id = require_tenant_institute_id(admin)
+    settings = get_settings()
     try:
         if not file.filename:
             raise HTTPException(
@@ -628,6 +657,11 @@ async def import_students_sheet(
             )
 
         content = await file.read()
+        if len(content) > settings.MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Uploaded student sheet exceeds 10 MB limit.",
+            )
         try:
             rows = await run_in_threadpool(parse_student_sheet, content, file.filename)
         except StudentSheetValidationError as exc:
@@ -641,28 +675,27 @@ async def import_students_sheet(
                 detail=str(exc),
             ) from exc
 
-        # Deduplicate rows by email (case-insensitive) keeping first occurrence
         seen_emails = set()
         dedup_rows = []
         for row in rows:
             email_key = str(row.email).strip().lower()
             if not email_key:
-                continue  # skip rows without email
+                continue
             if email_key in seen_emails:
                 continue
             seen_emails.add(email_key)
             dedup_rows.append(row)
 
-        inserted, updated, students = await _upsert_imported_students(dedup_rows, db)
+        inserted, updated, students = await _upsert_imported_students(
+            dedup_rows, db, institute_id=tenant_id
+        )
 
         invite_jobs = _queue_invites(students) if send_invites else []
 
-        # Commit student records (including invite tokens/pins)
         try:
             await db.commit()
         except IntegrityError:
             await db.rollback()
-            # Resolve conflicts by updating existing records for each student
             for stu in students:
                 if stu.id is None:
                     result = await db.execute(
@@ -705,15 +738,20 @@ async def import_students_sheet(
 @router.get("/students", response_model=None)
 async def list_students(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ):
-    result = await db.execute(select(Student).order_by(Student.roll_no))
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Student).where(Student.deleted_at.is_(None)).order_by(Student.roll_no)
+    if tenant_id is not None:
+        stmt = stmt.where(Student.institute_id == tenant_id)
+    result = await db.execute(stmt)
     students = result.scalars().all()
     output = []
     for stu in students:
         output.append(
             {
                 "id": stu.id,
+                "institute_id": stu.institute_id,
                 "roll_no": stu.roll_no,
                 "name": stu.name,
                 "email": stu.email,
@@ -721,6 +759,7 @@ async def list_students(
                 "invite_sent_at": stu.invite_sent_at.isoformat() if stu.invite_sent_at else None,
                 "is_pin_used": stu.is_pin_used,
                 "is_invite_used": stu.is_invite_used,
+                "status": stu.status,
             }
         )
     return output
@@ -730,13 +769,19 @@ async def list_students(
 async def resend_individual_student_invite(
     student_id: int,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ):
+    tenant_id = require_tenant_institute_id(admin)
     student = await db.get(Student, student_id)
     if not student:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Student not found.",
+        )
+    if tenant_id is not None and student.institute_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Student belongs to another institute.",
         )
 
     _ensure_invite_email_configured()
@@ -781,10 +826,13 @@ async def resend_individual_student_invite(
 async def send_student_invites(
     resend_all: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ):
+    tenant_id = require_tenant_institute_id(admin)
     try:
-        query = select(Student)
+        query = select(Student).where(Student.deleted_at.is_(None))
+        if tenant_id is not None:
+            query = query.where(Student.institute_id == tenant_id)
         if not resend_all:
             query = query.where(
                 or_(
@@ -842,8 +890,10 @@ async def send_student_invites(
 async def upload_students_csv(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> CsvUploadResult:
+    tenant_id = require_tenant_institute_id(admin)
+    settings = get_settings()
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -851,6 +901,8 @@ async def upload_students_csv(
         )
 
     content = await file.read()
+    if len(content) > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV exceeds 10 MB limit.")
     try:
         decoded = content.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -926,12 +978,20 @@ async def upload_students_csv(
     for student_row in students_by_roll.values():
         existing = existing_by_roll.get(student_row.roll_no)
         if existing:
+            if tenant_id is not None and existing.institute_id is not None and existing.institute_id != tenant_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Roll number {student_row.roll_no} belongs to another coaching institute.",
+                )
             existing.name = student_row.name
             existing.email = str(student_row.email)
+            if existing.institute_id is None and tenant_id is not None:
+                existing.institute_id = tenant_id
             updated += 1
         else:
             db.add(
                 Student(
+                    institute_id=tenant_id,
                     roll_no=student_row.roll_no,
                     name=student_row.name,
                     email=str(student_row.email),
@@ -961,9 +1021,13 @@ async def upload_students_csv(
 @router.post("/generate-pins", response_model=PinGenerationResult)
 async def generate_pins(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> PinGenerationResult:
-    result = await db.execute(select(Student).order_by(Student.roll_no))
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Student).where(Student.deleted_at.is_(None)).order_by(Student.roll_no)
+    if tenant_id is not None:
+        stmt = stmt.where(Student.institute_id == tenant_id)
+    result = await db.execute(stmt)
     students = result.scalars().all()
     if not students:
         raise HTTPException(
@@ -993,14 +1057,16 @@ async def generate_pins(
 @router.get("/exam-history", response_model=list[ExamHistoryOut])
 async def exam_history(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> list[ExamHistoryOut]:
     now = datetime.now(timezone.utc)
+    tenant_id = require_tenant_institute_id(admin)
     history_items: list[ExamHistoryOut] = []
 
-    contests = (
-        await db.execute(select(CodingContest).order_by(CodingContest.start_time.desc()))
-    ).scalars().all()
+    contest_stmt = select(CodingContest).order_by(CodingContest.start_time.desc())
+    if tenant_id is not None:
+        contest_stmt = contest_stmt.where(CodingContest.institute_id == tenant_id)
+    contests = (await db.execute(contest_stmt)).scalars().all()
 
     if contests:
         contest_ids = [contest.id for contest in contests]
@@ -1031,66 +1097,92 @@ async def exam_history(
                 )
             )
 
-    # Include Coaching & Objective MCQ Assessments
-    from app.api.exam import published_coaching_exams
+    # Include persisted Exam records (MCQ & coaching exams)
+    exam_stmt = select(Exam).order_by(Exam.created_at.desc())
+    if tenant_id is not None:
+        exam_stmt = exam_stmt.where(Exam.institute_id == tenant_id)
+    persisted_exams = (await db.execute(exam_stmt)).scalars().all()
     tracked_coaching_names = set()
+    for ex in persisted_exams:
+        tracked_coaching_names.add(ex.coaching_name.strip().lower())
+        pub_start = _as_aware_utc(ex.starts_at or ex.created_at or now)
+        pub_end = _as_aware_utc(ex.ends_at) if ex.ends_at else (pub_start + timedelta(minutes=ex.duration_minutes))
+        st_count = (
+            await db.execute(
+                select(func.count(func.distinct(ExamSession.student_id))).where(
+                    or_(ExamSession.exam_id == ex.id, ExamSession.location == ex.coaching_name)
+                )
+            )
+        ).scalar() or 0
+        history_items.append(
+            ExamHistoryOut(
+                id=9000 + ex.id,
+                title=f"📝 {ex.title} • {ex.coaching_name}",
+                start_time=pub_start,
+                end_time=pub_end,
+                is_published=True,
+                status="ACTIVE" if now < pub_end else "ENDED",
+                total_submissions=st_count,
+                students_submitted=st_count,
+            )
+        )
 
-    for idx, (slug, data) in enumerate(published_coaching_exams.items()):
+    # Fallback: legacy in-memory or session-location coaching assessments
+    from app.api.exam import published_coaching_exams
+    my_inst_name = str(admin.get("institute_name") or "").strip().lower()
+    for slug, data in published_coaching_exams.items():
         coaching = str(data.get("coaching_name", "Institute")).strip()
+        if tenant_id is not None and my_inst_name and coaching.lower() != my_inst_name:
+            continue
+        if coaching.lower() in tracked_coaching_names:
+            continue
+        tracked_coaching_names.add(coaching.lower())
         exam_title = str(data.get("exam_title", "Objective Assessment")).strip()
         duration_mins = int(data.get("duration_minutes", 60))
-        tracked_coaching_names.add(coaching.lower())
-
         pub_at_str = data.get("published_at")
         try:
             pub_start = datetime.fromisoformat(pub_at_str) if pub_at_str else now
         except Exception:
             pub_start = now
         pub_end = pub_start + timedelta(minutes=duration_mins)
-
-        st_count_res = await db.execute(
-            select(func.count(func.distinct(ExamSession.student_id)))
-            .where(ExamSession.location == coaching)
-        )
-        st_count = st_count_res.scalar() or 0
-
-        sub_count_res = await db.execute(
-            select(func.count(Response.id))
-            .join(Student, Response.student_id == Student.id)
-            .join(ExamSession, ExamSession.student_id == Student.id)
-            .where(ExamSession.location == coaching)
-        )
-        sub_count = sub_count_res.scalar() or 0
-
-        exam_int_id = 9000 + (abs(hash(slug)) % 900)
+        st_count = (
+            await db.execute(
+                select(func.count(func.distinct(ExamSession.student_id)))
+                .where(ExamSession.location == coaching)
+            )
+        ).scalar() or 0
         history_items.append(
             ExamHistoryOut(
-                id=exam_int_id,
+                id=9000 + (abs(hash(slug)) % 900),
                 title=f"📝 {exam_title} • {coaching}",
                 start_time=_as_aware_utc(pub_start),
                 end_time=_as_aware_utc(pub_end),
                 is_published=True,
                 status="ACTIVE" if now < pub_end else "ENDED",
-                total_submissions=sub_count,
+                total_submissions=st_count,
                 students_submitted=st_count,
             )
         )
 
-    # Also detect any coaching batches stored in ExamSession
-    locations_res = await db.execute(
-        select(ExamSession.location, func.min(ExamSession.start_time), func.max(ExamSession.start_time), func.count(func.distinct(ExamSession.student_id)))
+    loc_stmt = (
+        select(
+            ExamSession.location,
+            func.min(ExamSession.start_time),
+            func.max(ExamSession.start_time),
+            func.count(func.distinct(ExamSession.student_id)),
+        )
         .where(ExamSession.location.is_not(None))
         .group_by(ExamSession.location)
     )
-    for loc_row in locations_res.all():
-        loc_name, earliest, latest, student_count = loc_row
+    if tenant_id is not None:
+        loc_stmt = loc_stmt.where(ExamSession.institute_id == tenant_id)
+    for loc_name, earliest, latest, student_count in (await db.execute(loc_stmt)).all():
         if not loc_name or loc_name.strip().lower() in tracked_coaching_names:
             continue
         tracked_coaching_names.add(loc_name.strip().lower())
-        exam_int_id = 8000 + (abs(hash(loc_name)) % 900)
         history_items.append(
             ExamHistoryOut(
-                id=exam_int_id,
+                id=8000 + (abs(hash(loc_name)) % 900),
                 title=f"📝 Objective Assessment • {loc_name.strip()}",
                 start_time=_as_aware_utc(earliest or now),
                 end_time=_as_aware_utc(latest or now),
@@ -1144,30 +1236,35 @@ def _format_report_worksheet(worksheet) -> None:
 async def export_excel_report(
     contest_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ):
+    tenant_id = require_tenant_institute_id(admin)
     contest: CodingContest | None = None
     if contest_id is not None:
         contest = await db.get(CodingContest, contest_id)
+        if contest and tenant_id is not None and contest.institute_id not in (None, tenant_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Contest belongs to another institute.",
+            )
 
-    students = (
-        await db.execute(select(Student).order_by(Student.roll_no))
-    ).scalars().all()
+    student_stmt = select(Student).where(Student.deleted_at.is_(None)).order_by(Student.roll_no)
+    if tenant_id is not None:
+        student_stmt = student_stmt.where(Student.institute_id == tenant_id)
+    students = (await db.execute(student_stmt)).scalars().all()
+    student_ids = [s.id for s in students]
 
     if contest:
-        sessions = (
-            await db.execute(
-                select(ExamSession)
-                .where(
-                    ExamSession.start_time <= contest.end_time,
-                    or_(
-                        ExamSession.end_time.is_(None),
-                        ExamSession.end_time >= contest.start_time,
-                    ),
-                )
-                .order_by(ExamSession.start_time)
-            )
-        ).scalars().all()
+        sess_stmt = select(ExamSession).where(
+            ExamSession.start_time <= contest.end_time,
+            or_(
+                ExamSession.end_time.is_(None),
+                ExamSession.end_time >= contest.start_time,
+            ),
+        )
+        if tenant_id is not None:
+            sess_stmt = sess_stmt.where(ExamSession.student_id.in_(student_ids)) if student_ids else sess_stmt.where(ExamSession.id == -1)
+        sessions = (await db.execute(sess_stmt.order_by(ExamSession.start_time))).scalars().all()
         session_ids = [session.id for session in sessions]
         logs = (
             (
@@ -1182,39 +1279,44 @@ async def export_excel_report(
         )
         questions = []
         responses = []
+        sub_stmt = select(CodeSubmission).where(CodeSubmission.contest_id == contest.id)
+        if tenant_id is not None:
+            sub_stmt = sub_stmt.where(CodeSubmission.student_id.in_(student_ids)) if student_ids else sub_stmt.where(CodeSubmission.id == -1)
         submissions = (
-            await db.execute(
-                select(CodeSubmission)
-                .where(CodeSubmission.contest_id == contest.id)
-                .order_by(CodeSubmission.student_id, CodeSubmission.submitted_at)
-            )
+            await db.execute(sub_stmt.order_by(CodeSubmission.student_id, CodeSubmission.submitted_at))
         ).scalars().all()
     else:
-        sessions = (
-            await db.execute(select(ExamSession).order_by(ExamSession.start_time))
-        ).scalars().all()
-        logs = (
-            await db.execute(select(ExamLog).order_by(ExamLog.timestamp))
-        ).scalars().all()
-        questions = (
-            await db.execute(select(Question).order_by(Question.id))
-        ).scalars().all()
-        responses = (
-            await db.execute(
-                select(Response, Question)
-                .join(Question, Response.question_id == Question.id)
-                .order_by(Response.student_id, Response.question_id)
-            )
-        ).all()
-        submissions = (
-            await db.execute(
-                select(CodeSubmission).order_by(
-                    CodeSubmission.student_id,
-                    CodeSubmission.contest_id,
-                    CodeSubmission.submitted_at,
-                )
-            )
-        ).scalars().all()
+        sess_stmt = select(ExamSession).order_by(ExamSession.start_time)
+        log_stmt = select(ExamLog).order_by(ExamLog.timestamp)
+        q_stmt = select(Question).order_by(Question.id)
+        resp_stmt = (
+            select(Response, Question)
+            .join(Question, Response.question_id == Question.id)
+            .order_by(Response.student_id, Response.question_id)
+        )
+        sub_stmt = select(CodeSubmission).order_by(
+            CodeSubmission.student_id,
+            CodeSubmission.contest_id,
+            CodeSubmission.submitted_at,
+        )
+        if tenant_id is not None:
+            if student_ids:
+                sess_stmt = sess_stmt.where(ExamSession.student_id.in_(student_ids))
+                log_stmt = log_stmt.where(ExamLog.student_id.in_(student_ids))
+                resp_stmt = resp_stmt.where(Response.student_id.in_(student_ids))
+                sub_stmt = sub_stmt.where(CodeSubmission.student_id.in_(student_ids))
+            else:
+                sess_stmt = sess_stmt.where(ExamSession.id == -1)
+                log_stmt = log_stmt.where(ExamLog.id == -1)
+                resp_stmt = resp_stmt.where(Response.id == -1)
+                sub_stmt = sub_stmt.where(CodeSubmission.id == -1)
+            q_stmt = q_stmt.where(Question.institute_id == tenant_id)
+
+        sessions = (await db.execute(sess_stmt)).scalars().all()
+        logs = (await db.execute(log_stmt)).scalars().all()
+        questions = (await db.execute(q_stmt)).scalars().all()
+        responses = (await db.execute(resp_stmt)).all()
+        submissions = (await db.execute(sub_stmt)).scalars().all()
 
     rows = _build_report_rows(
         students,
@@ -1276,13 +1378,12 @@ async def list_institutes(
 async def create_institute(
     payload: InstituteCreate,
     db: AsyncSession = Depends(get_db),
-    _super: dict[str, object] = Depends(require_super_admin),
+    super_admin: dict[str, object] = Depends(require_super_admin),
 ) -> InstituteOut:
     """Creates a new coaching or college account with an assigned login ID & password."""
     clean_username = payload.username.strip().lower()
     clean_name = payload.name.strip()
 
-    # Check for duplicate username or name
     existing = await db.execute(
         select(Institute).where(
             or_(
@@ -1298,17 +1399,59 @@ async def create_institute(
         )
 
     slug_code = re.sub(r"[^A-Za-z0-9]+", "-", clean_name).strip("-").upper()
+    pw_hash = hash_secret(payload.password)
     institute = Institute(
         name=clean_name,
         code=slug_code,
         username=clean_username,
-        password_hash=hash_secret(payload.password),
+        password_hash=pw_hash,
         contact_person=payload.contact_person.strip() if payload.contact_person else None,
         phone=payload.phone.strip() if payload.phone else None,
         email=payload.email.strip().lower() if payload.email else None,
         is_active=True,
+        status="ACTIVE",
     )
     db.add(institute)
+    await db.flush()
+    db.add(InstituteSettings(institute_id=institute.id))
+
+    user_email = (institute.email or f"{clean_username}@institute.examguard.ai").lower()
+    existing_user = (
+        await db.execute(select(User).where(func.lower(User.email) == user_email))
+    ).scalar_one_or_none()
+    if not existing_user:
+        user = User(
+            email=user_email,
+            username=clean_username,
+            full_name=institute.contact_person or clean_name,
+            phone=institute.phone,
+            password_hash=pw_hash,
+            global_role="USER",
+            is_active=True,
+        )
+        db.add(user)
+        await db.flush()
+    else:
+        user = existing_user
+
+    db.add(
+        InstituteMembership(
+            institute_id=institute.id,
+            user_id=user.id,
+            role="INSTITUTE_ADMIN",
+            is_active=True,
+        )
+    )
+    await record_audit_log(
+        db,
+        action="INSTITUTE_CREATED",
+        resource_type="institute",
+        resource_id=institute.id,
+        actor_identifier=str(super_admin.get("sub") or "super_admin"),
+        actor_role="SUPER_ADMIN",
+        institute_id=institute.id,
+        details={"name": clean_name, "username": clean_username},
+    )
     await db.commit()
     await db.refresh(institute)
 
@@ -1329,7 +1472,7 @@ async def create_institute(
 async def toggle_institute_active(
     institute_id: int,
     db: AsyncSession = Depends(get_db),
-    _super: dict[str, object] = Depends(require_super_admin),
+    super_admin: dict[str, object] = Depends(require_super_admin),
 ) -> InstituteOut:
     """Toggles active/inactive status for a coaching account."""
     result = await db.execute(select(Institute).where(Institute.id == institute_id))
@@ -1338,6 +1481,17 @@ async def toggle_institute_active(
         raise HTTPException(status_code=404, detail="Institute not found.")
 
     institute.is_active = not institute.is_active
+    institute.status = "ACTIVE" if institute.is_active else "SUSPENDED"
+    await record_audit_log(
+        db,
+        action="INSTITUTE_TOGGLED",
+        resource_type="institute",
+        resource_id=institute.id,
+        actor_identifier=str(super_admin.get("sub") or "super_admin"),
+        actor_role="SUPER_ADMIN",
+        institute_id=institute.id,
+        details={"is_active": institute.is_active, "status": institute.status},
+    )
     await db.commit()
     await db.refresh(institute)
 
@@ -1359,7 +1513,7 @@ async def reset_institute_password(
     institute_id: int,
     payload: InstituteResetPassword,
     db: AsyncSession = Depends(get_db),
-    _super: dict[str, object] = Depends(require_super_admin),
+    super_admin: dict[str, object] = Depends(require_super_admin),
 ) -> dict[str, str]:
     """Resets the password for a coaching account."""
     result = await db.execute(select(Institute).where(Institute.id == institute_id))
@@ -1367,7 +1521,24 @@ async def reset_institute_password(
     if not institute:
         raise HTTPException(status_code=404, detail="Institute not found.")
 
-    institute.password_hash = hash_secret(payload.new_password)
+    new_hash = hash_secret(payload.new_password)
+    institute.password_hash = new_hash
+    user_res = await db.execute(
+        select(User).where(func.lower(User.username) == institute.username.lower())
+    )
+    linked_user = user_res.scalar_one_or_none()
+    if linked_user:
+        linked_user.password_hash = new_hash
+
+    await record_audit_log(
+        db,
+        action="INSTITUTE_PASSWORD_RESET",
+        resource_type="institute",
+        resource_id=institute.id,
+        actor_identifier=str(super_admin.get("sub") or "super_admin"),
+        actor_role="SUPER_ADMIN",
+        institute_id=institute.id,
+    )
     await db.commit()
     return {"status": "success", "message": f"Password reset successfully for {institute.name}."}
 
@@ -1376,7 +1547,7 @@ async def reset_institute_password(
 async def delete_institute(
     institute_id: int,
     db: AsyncSession = Depends(get_db),
-    _super: dict[str, object] = Depends(require_super_admin),
+    super_admin: dict[str, object] = Depends(require_super_admin),
 ) -> dict[str, str]:
     """Deletes an institute account."""
     result = await db.execute(select(Institute).where(Institute.id == institute_id))
@@ -1384,9 +1555,19 @@ async def delete_institute(
     if not institute:
         raise HTTPException(status_code=404, detail="Institute not found.")
 
+    inst_name = institute.name
     await db.delete(institute)
+    await record_audit_log(
+        db,
+        action="INSTITUTE_DELETED",
+        resource_type="institute",
+        resource_id=institute_id,
+        actor_identifier=str(super_admin.get("sub") or "super_admin"),
+        actor_role="SUPER_ADMIN",
+        details={"name": inst_name},
+    )
     await db.commit()
-    return {"status": "success", "message": f"Institute {institute.name} deleted."}
+    return {"status": "success", "message": f"Institute {inst_name} deleted."}
 
 
 @router.get("/current-profile")
@@ -1401,3 +1582,389 @@ async def get_current_admin_profile(
         "institute_id": admin.get("institute_id"),
         "institute_name": admin.get("institute_name", "Institute Administration"),
     }
+
+
+# ---------------------------------------------------------------------------
+# PHASE 2 & 3 FOUNDATION: STAFF RBAC, COURSES, SUBJECTS, BATCHES & AUDIT LOGS
+# ---------------------------------------------------------------------------
+class StaffCreateRequest(BaseModel):
+    full_name: str
+    email: EmailStr
+    password: str
+    role: str = "TEACHER"  # TEACHER | INVIGILATOR | INSTITUTE_ADMIN
+    phone: str | None = None
+
+
+class CourseCreateRequest(BaseModel):
+    name: str
+    code: str
+    duration_months: int | None = None
+
+
+class SubjectCreateRequest(BaseModel):
+    name: str
+    code: str | None = None
+    course_id: int | None = None
+
+
+class BatchCreateRequest(BaseModel):
+    name: str
+    course_id: int | None = None
+    timings: str | None = None
+    capacity: int | None = None
+
+
+class InstituteSettingsUpdate(BaseModel):
+    logo_url: str | None = None
+    primary_color: str | None = None
+    accent_color: str | None = None
+    default_instructions: str | None = None
+    result_release_policy: str | None = None
+    allow_ai_debugger_in_exam: bool | None = None
+    enable_parent_portal: bool | None = None
+    allow_teacher_result_publish: bool | None = None
+    evidence_retention_days: int | None = None
+
+
+@router.get("/staff")
+async def list_institute_staff(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> list[dict[str, object]]:
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = (
+        select(InstituteMembership, User)
+        .join(User, User.id == InstituteMembership.user_id)
+        .order_by(InstituteMembership.id.desc())
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(InstituteMembership.institute_id == tenant_id)
+    rows = (await db.execute(stmt)).all()
+    return [
+        {
+            "membership_id": mem.id,
+            "user_id": usr.id,
+            "institute_id": mem.institute_id,
+            "full_name": usr.full_name,
+            "email": usr.email,
+            "phone": usr.phone,
+            "role": mem.role,
+            "is_active": mem.is_active and usr.is_active,
+            "created_at": mem.created_at.isoformat() if mem.created_at else None,
+        }
+        for mem, usr in rows
+    ]
+
+
+@router.post("/staff", status_code=status.HTTP_201_CREATED)
+async def create_institute_staff(
+    payload: StaffCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        # Super Admin falls back to SUPER-ADMIN institute unless specific
+        super_inst = (
+            await db.execute(select(Institute).where(func.lower(Institute.code) == "super-admin").limit(1))
+        ).scalar_one_or_none()
+        if not super_inst:
+            raise HTTPException(status_code=400, detail="No target institute found.")
+        tenant_id = super_inst.id
+
+    role_upper = payload.role.strip().upper()
+    if role_upper not in {"TEACHER", "INVIGILATOR", "INSTITUTE_ADMIN", "PARENT"}:
+        raise HTTPException(
+            status_code=400,
+            detail="role must be TEACHER, INVIGILATOR, INSTITUTE_ADMIN, or PARENT.",
+        )
+
+    clean_email = str(payload.email).strip().lower()
+    user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
+    user = user_res.scalar_one_or_none()
+    if not user:
+        user = User(
+            email=clean_email,
+            username=clean_email,
+            full_name=payload.full_name.strip(),
+            phone=payload.phone.strip() if payload.phone else None,
+            password_hash=hash_secret(payload.password),
+            global_role="USER",
+            is_active=True,
+        )
+        db.add(user)
+        await db.flush()
+
+    existing_mem = (
+        await db.execute(
+            select(InstituteMembership).where(
+                InstituteMembership.institute_id == tenant_id,
+                InstituteMembership.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_mem:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="User is already a member of this institute.",
+        )
+
+    membership = InstituteMembership(
+        institute_id=tenant_id,
+        user_id=user.id,
+        role=role_upper,
+        is_active=True,
+    )
+    db.add(membership)
+    await db.flush()
+    await record_audit_log(
+        db,
+        action="STAFF_CREATED",
+        resource_type="institute_membership",
+        resource_id=membership.id,
+        actor_identifier=str(admin.get("sub") or "admin"),
+        actor_role=str(admin.get("role") or "admin"),
+        institute_id=tenant_id,
+        details={"email": clean_email, "role": role_upper},
+    )
+    await db.commit()
+    return {
+        "membership_id": membership.id,
+        "user_id": user.id,
+        "institute_id": tenant_id,
+        "full_name": user.full_name,
+        "email": user.email,
+        "role": membership.role,
+        "is_active": membership.is_active,
+    }
+
+
+@router.get("/courses")
+async def list_courses(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> list[dict[str, object]]:
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Course).order_by(Course.id.desc())
+    if tenant_id is not None:
+        stmt = stmt.where(Course.institute_id == tenant_id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": c.id,
+            "institute_id": c.institute_id,
+            "name": c.name,
+            "code": c.code,
+            "duration_months": c.duration_months,
+            "status": c.status,
+        }
+        for c in rows
+    ]
+
+
+@router.post("/courses", status_code=status.HTTP_201_CREATED)
+async def create_course(
+    payload: CourseCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        inst = (await db.execute(select(Institute).limit(1))).scalar_one_or_none()
+        tenant_id = inst.id if inst else 1
+    course = Course(
+        institute_id=tenant_id,
+        name=payload.name.strip(),
+        code=payload.code.strip().upper(),
+        duration_months=payload.duration_months,
+    )
+    db.add(course)
+    try:
+        await db.commit()
+        await db.refresh(course)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Course code already exists in this institute.") from exc
+    return {"id": course.id, "institute_id": course.institute_id, "name": course.name, "code": course.code}
+
+
+@router.get("/subjects")
+async def list_subjects(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> list[dict[str, object]]:
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Subject).order_by(Subject.id.desc())
+    if tenant_id is not None:
+        stmt = stmt.where(Subject.institute_id == tenant_id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {"id": s.id, "institute_id": s.institute_id, "course_id": s.course_id, "name": s.name, "code": s.code}
+        for s in rows
+    ]
+
+
+@router.post("/subjects", status_code=status.HTTP_201_CREATED)
+async def create_subject(
+    payload: SubjectCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        inst = (await db.execute(select(Institute).limit(1))).scalar_one_or_none()
+        tenant_id = inst.id if inst else 1
+    subject = Subject(
+        institute_id=tenant_id,
+        course_id=payload.course_id,
+        name=payload.name.strip(),
+        code=payload.code.strip().upper() if payload.code else None,
+    )
+    db.add(subject)
+    try:
+        await db.commit()
+        await db.refresh(subject)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Subject already exists in this institute.") from exc
+    return {"id": subject.id, "institute_id": subject.institute_id, "name": subject.name, "code": subject.code}
+
+
+@router.get("/batches")
+async def list_batches(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> list[dict[str, object]]:
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Batch).order_by(Batch.id.desc())
+    if tenant_id is not None:
+        stmt = stmt.where(Batch.institute_id == tenant_id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": b.id,
+            "institute_id": b.institute_id,
+            "course_id": b.course_id,
+            "name": b.name,
+            "timings": b.timings,
+            "capacity": b.capacity,
+            "status": b.status,
+        }
+        for b in rows
+    ]
+
+
+@router.post("/batches", status_code=status.HTTP_201_CREATED)
+async def create_batch(
+    payload: BatchCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        inst = (await db.execute(select(Institute).limit(1))).scalar_one_or_none()
+        tenant_id = inst.id if inst else 1
+    batch = Batch(
+        institute_id=tenant_id,
+        course_id=payload.course_id,
+        name=payload.name.strip(),
+        timings=payload.timings,
+        capacity=payload.capacity,
+    )
+    db.add(batch)
+    try:
+        await db.commit()
+        await db.refresh(batch)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Batch name already exists in this institute.") from exc
+    return {"id": batch.id, "institute_id": batch.institute_id, "name": batch.name, "status": batch.status}
+
+
+@router.get("/settings")
+async def get_institute_settings(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        inst = (await db.execute(select(Institute).where(func.lower(Institute.code) == "super-admin").limit(1))).scalar_one_or_none()
+        tenant_id = inst.id if inst else 1
+    row = await db.get(InstituteSettings, tenant_id)
+    if not row:
+        row = InstituteSettings(institute_id=tenant_id)
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+    return {
+        "institute_id": row.institute_id,
+        "logo_url": row.logo_url,
+        "primary_color": row.primary_color,
+        "accent_color": row.accent_color,
+        "default_instructions": row.default_instructions,
+        "result_release_policy": row.result_release_policy,
+        "allow_ai_debugger_in_exam": row.allow_ai_debugger_in_exam,
+        "enable_parent_portal": bool(row.enable_parent_portal),
+        "allow_teacher_result_publish": bool(row.allow_teacher_result_publish),
+        "evidence_retention_days": row.evidence_retention_days,
+    }
+
+
+@router.put("/settings")
+async def update_institute_settings(
+    payload: InstituteSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, object]:
+    tenant_id = require_tenant_institute_id(admin)
+    if tenant_id is None:
+        inst = (await db.execute(select(Institute).where(func.lower(Institute.code) == "super-admin").limit(1))).scalar_one_or_none()
+        tenant_id = inst.id if inst else 1
+    row = await db.get(InstituteSettings, tenant_id)
+    if not row:
+        row = InstituteSettings(institute_id=tenant_id)
+        db.add(row)
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(row, field, value)
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "institute_id": row.institute_id,
+        "logo_url": row.logo_url,
+        "primary_color": row.primary_color,
+        "accent_color": row.accent_color,
+        "default_instructions": row.default_instructions,
+        "result_release_policy": row.result_release_policy,
+        "allow_ai_debugger_in_exam": row.allow_ai_debugger_in_exam,
+        "enable_parent_portal": bool(row.enable_parent_portal),
+        "allow_teacher_result_publish": bool(row.allow_teacher_result_publish),
+        "evidence_retention_days": row.evidence_retention_days,
+    }
+
+
+@router.get("/audit-logs")
+async def list_audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> list[dict[str, object]]:
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
+    if tenant_id is not None:
+        stmt = stmt.where(AuditLog.institute_id == tenant_id)
+    logs = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": log.id,
+            "institute_id": log.institute_id,
+            "actor_identifier": log.actor_identifier,
+            "actor_role": log.actor_role,
+            "action": log.action,
+            "resource_type": log.resource_type,
+            "resource_id": log.resource_id,
+            "details_json": log.details_json,
+            "ip_address": log.ip_address,
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        }
+        for log in logs
+    ]

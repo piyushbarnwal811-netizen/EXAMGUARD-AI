@@ -114,11 +114,20 @@
 
         <!-- Modern Tabs Navigation -->
         <nav class="admin-tabs-nav" aria-label="Dashboard sections">
+          <button type="button" class="admin-tab-btn" data-admin-tab="inst-overview">
+            📊 Overview &amp; Insights
+          </button>
           <button type="button" class="admin-tab-btn active" data-admin-tab="questions">
             📝 Question Bank &amp; Upload
           </button>
+          <button type="button" class="admin-tab-btn" data-admin-tab="inst-exams">
+            📅 Exams Manager &amp; Proctoring
+          </button>
+          <button type="button" class="admin-tab-btn" data-admin-tab="inst-academics">
+            🏛️ Academics, Staff &amp; Parents
+          </button>
           <button type="button" class="admin-tab-btn" data-admin-tab="reports">
-            📊 Submissions &amp; Results
+            📈 Submissions &amp; Results
           </button>
           <button type="button" class="admin-tab-btn" data-admin-tab="institutes" id="tabBtnInstitutes" style="display: none;">
             🏫 Manage Coachings / Institutes
@@ -129,11 +138,180 @@
           <button type="button" class="admin-tab-btn" data-admin-tab="schedule">
             ⏱️ Coding Contest Schedule
           </button>
+          <button type="button" class="admin-tab-btn" data-admin-tab="inst-settings">
+            💳 Plan, Settings &amp; Support
+          </button>
           <a href="admin-live.html" class="admin-tab-btn" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.4);color:#38bdf8;font-weight:700;">
             <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#38bdf8;animation:pulse 1.5s infinite;"></span>
             📡 Live 1:50 Cockpit
           </a>
         </nav>
+
+        <!-- SAAS TAB A: INSTITUTE OVERVIEW & ANALYTICS -->
+        <section class="admin-tab-content" id="tab-inst-overview">
+          <div class="portal-kpi-grid" id="instKpiGrid"></div>
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px;">
+            <div class="card">
+              <h3 style="margin-top:0;">Exam Performance Summary</h3>
+              <div id="instExamPerfChart"></div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Top 5 Performers</h3>
+              <div id="instTopPerformers"></div>
+              <h3 style="margin-top:16px;">Students Requiring Attention</h3>
+              <div id="instAttentionList"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SAAS TAB B: ACADEMICS, STAFF, INDIVIDUAL STUDENTS & PARENT LINKS -->
+        <section class="admin-tab-content" id="tab-inst-academics">
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 18px;">
+            <div class="card">
+              <h3 style="margin-top:0;">Add Individual Student</h3>
+              <form id="instAddStudentForm" style="display:grid; gap:8px;">
+                <label>Roll No <input name="roll_no" required placeholder="ROLL-2026-01" /></label>
+                <label>Full Name <input name="name" required /></label>
+                <label>Email <input name="email" type="email" required /></label>
+                <label>Phone <input name="phone" /></label>
+                <label>Course <select name="course_id" id="instStuCourseSelect"><option value="">Optional</option></select></label>
+                <label>Batch <select name="batch_id" id="instStuBatchSelect"><option value="">Optional</option></select></label>
+                <button type="submit" class="button">Add Student &amp; Generate PIN</button>
+              </form>
+              <p class="status" id="instAddStuStatus" style="margin-top:8px;"></p>
+            </div>
+
+            <div class="card">
+              <h3 style="margin-top:0;">Courses, Subjects &amp; Batches</h3>
+              <form id="instCourseForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <input name="name" placeholder="Course Name (e.g. JEE Main)" required />
+                <input name="code" placeholder="Code (JEE26)" required style="max-width:110px;" />
+                <button type="submit" class="button btn-sm">+ Course</button>
+              </form>
+              <form id="instSubjectForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                <input name="name" placeholder="Subject (Physics)" required />
+                <select name="course_id" id="instSubCourseSelect"><option value="">Course</option></select>
+                <button type="submit" class="button btn-sm">+ Subject</button>
+              </form>
+              <form id="instBatchForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                <input name="name" placeholder="Batch Name (Morning A)" required />
+                <select name="course_id" id="instBatCourseSelect"><option value="">Course</option></select>
+                <button type="submit" class="button btn-sm">+ Batch</button>
+              </form>
+              <div id="instAcademicSummary" class="muted" style="font-size:0.85rem;"></div>
+            </div>
+          </div>
+
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px;">
+            <div class="card">
+              <h3 style="margin-top:0;">Add Teacher / Invigilator / Staff</h3>
+              <form id="instAddStaffForm" style="display:grid; gap:8px; margin-bottom:12px;">
+                <label>Full Name <input name="full_name" required /></label>
+                <label>Email <input name="email" type="email" required /></label>
+                <label>Password <input name="password" type="password" minlength="6" required /></label>
+                <label>Role
+                  <select name="role">
+                    <option value="TEACHER">Teacher</option>
+                    <option value="INVIGILATOR">Invigilator</option>
+                    <option value="INSTITUTE_ADMIN">Institute Co-Admin</option>
+                  </select>
+                </label>
+                <button type="submit" class="button">Create Staff Account</button>
+              </form>
+              <div id="instStaffTableWrap" class="muted" style="font-size:0.85rem;"></div>
+            </div>
+
+            <div class="card">
+              <h3 style="margin-top:0;">Assign Teacher to Class / Batch</h3>
+              <form id="instTeacherAssignForm" style="display:grid; gap:8px; margin-bottom:14px;">
+                <label>Teacher <select name="user_id" id="instTaTeacherSelect" required></select></label>
+                <label>Course <select name="course_id" id="instTaCourseSelect"><option value="">Any Course</option></select></label>
+                <label>Subject <select name="subject_id" id="instTaSubjectSelect"><option value="">Any Subject</option></select></label>
+                <label>Batch <select name="batch_id" id="instTaBatchSelect"><option value="">Any Batch</option></select></label>
+                <button type="submit" class="button btn-sm">Assign Teacher</button>
+              </form>
+              <div id="instTaList" class="muted" style="font-size:0.85rem;"></div>
+
+              <h3 style="margin-top:18px;">Link Parent Account to Student</h3>
+              <form id="instParentLinkForm" style="display:grid; gap:8px;">
+                <label>Parent Name <input name="parent_name" required /></label>
+                <label>Parent Email <input name="parent_email" type="email" required /></label>
+                <label>Initial Password <input name="parent_password" type="password" minlength="6" required /></label>
+                <label>Student <select name="student_id" id="instParentStudentSelect" required></select></label>
+                <button type="submit" class="button-secondary btn-sm">Create &amp; Link Parent</button>
+              </form>
+              <div id="instParentLinksList" class="muted" style="font-size:0.82rem; margin-top:8px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SAAS TAB C: COMPLETE EXAMS MANAGER & PROCTORING -->
+        <section class="admin-tab-content" id="tab-inst-exams">
+          <div class="card" style="margin-bottom:18px;">
+            <h3 style="margin-top:0;">Create &amp; Configure Examination</h3>
+            <form id="instExamManageForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px;">
+              <label>Title <input name="title" required placeholder="Mid-Term Assessment" /></label>
+              <label>Mode <select name="exam_mode"><option value="MCQ">MCQ</option><option value="CODING">CODING</option><option value="MIXED">MIXED</option></select></label>
+              <label>Type <select name="exam_type"><option value="SCHEDULED">Scheduled</option><option value="PRACTICE">Practice</option><option value="MOCK">Mock Test</option></select></label>
+              <label>Duration (mins) <input name="duration_minutes" type="number" min="1" value="60" /></label>
+              <label>Passing Marks <input name="passing_marks" type="number" step="0.5" value="20" /></label>
+              <label>Negative Marking <input name="negative_marking" type="number" step="0.25" value="0" /></label>
+              <label>Max Attempts <input name="max_attempts" type="number" min="1" value="1" /></label>
+              <label>Status <select name="status"><option value="LIVE">LIVE</option><option value="SCHEDULED">SCHEDULED</option><option value="DRAFT">DRAFT</option></select></label>
+              <label>Batch Assignment <select name="batch_id" id="instExBatchSelect"><option value="">All Students (Open)</option></select></label>
+              <label>Assign Invigilator <select name="invigilator_user_id" id="instExInvigSelect"><option value="">Optional</option></select></label>
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_questions" style="width:auto;" /> Randomize Questions</label>
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_options" style="width:auto;" /> Randomize Options</label>
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_webcam" checked style="width:auto;" /> Webcam Proctoring</label>
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_fullscreen" checked style="width:auto;" /> Fullscreen Lockdown</label>
+              <div style="grid-column: 1 / -1;"><button type="submit" class="button">Save &amp; Schedule Exam</button></div>
+            </form>
+          </div>
+          <div class="portal-table-wrap">
+            <table class="portal-table">
+              <thead><tr><th>Title</th><th>Type / Mode</th><th>Config</th><th>Status</th><th>Results</th><th>Actions</th></tr></thead>
+              <tbody id="instExamsTableBody"></tbody>
+            </table>
+          </div>
+          <div id="instExamAnalyticsBox" class="card" style="margin-top:16px; display:none;"></div>
+        </section>
+
+        <!-- SAAS TAB D: SUBSCRIPTION, BRANDING SETTINGS & SUPPORT -->
+        <section class="admin-tab-content" id="tab-inst-settings">
+          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px;">
+            <div class="card">
+              <h3 style="margin-top:0;">Institute Branding &amp; Policy Settings</h3>
+              <form id="instSettingsForm" style="display:grid; gap:10px;">
+                <label>Result Release Policy
+                  <select name="result_release_policy" id="instSetPolicy">
+                    <option value="IMMEDIATE">Immediate</option>
+                    <option value="MANUAL">Manual Admin Release</option>
+                    <option value="SCHEDULED">After Exam Window</option>
+                  </select>
+                </label>
+                <label>Evidence Retention (days) <input name="evidence_retention_days" id="instSetRetention" type="number" min="7" value="90" /></label>
+                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="enable_parent_portal" id="instSetParentPortal" style="width:auto;" /> Enable Optional Parent Portal</label>
+                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="allow_teacher_result_publish" id="instSetTeacherPub" style="width:auto;" /> Allow Teachers to Publish Results</label>
+                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="allow_ai_debugger_in_exam" id="instSetAiDebug" style="width:auto;" /> Allow AI Debugger in Coding Exam</label>
+                <button type="submit" class="button">Save Settings</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3 style="margin-top:0;">Current Plan &amp; Support Ticket</h3>
+              <div id="instSubscriptionBox" class="muted" style="margin-bottom:16px;">Loading plan details...</div>
+              <form id="instSupportTicketForm" style="display:grid; gap:8px;">
+                <label>Category
+                  <select name="category"><option value="SUPPORT">General Support</option><option value="BUG">Bug Report</option><option value="FEATURE">Feature Request</option></select>
+                </label>
+                <label>Subject <input name="subject" required /></label>
+                <label>Description <textarea name="description" rows="2" required></textarea></label>
+                <button type="submit" class="button-secondary btn-sm">Submit Support Ticket</button>
+              </form>
+              <div id="instSupportTicketList" class="muted" style="margin-top:10px; font-size:0.82rem;"></div>
+            </div>
+          </div>
+        </section>
 
         <!-- TAB 1: STUDENTS & BULK INVITES -->
         <section class="admin-tab-content" id="tab-students">
@@ -845,7 +1023,9 @@
       </div>
     </main>
 
+    <script src="../js/portal_shell.js"></script>
     <script src="../js/main.js"></script>
+    <script src="../js/admin_institute_ext.js"></script>
     <script>
       // Tab switcher logic
       document.addEventListener("DOMContentLoaded", () => {

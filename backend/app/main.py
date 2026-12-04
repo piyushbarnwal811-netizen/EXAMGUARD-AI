@@ -1,16 +1,34 @@
 from contextlib import asynccontextmanager
+import logging
+import re
+import uuid
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
-from app.api import admin, auth, contest, exam, invigilator_ws, proctor, questions, tracking
-from app.config import PROJECT_DIR, get_settings
+from app.api import (
+    admin,
+    admin_portal,
+    auth,
+    contest,
+    exam,
+    invigilator,
+    invigilator_ws,
+    notifications,
+    parent,
+    proctor,
+    questions,
+    super_admin,
+    teacher,
+    tracking,
+)
+from app.config import BACKEND_DIR, PROJECT_DIR, get_settings
 from app.db.session import init_db
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -21,27 +39,49 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.1.0",
-    description="FastAPI backend for ExamGuard AI online exam monitoring.",
+    version="0.2.0",
+    description="Multi-tenant FastAPI backend for ExamGuard AI online exam & proctoring SaaS.",
     lifespan=lifespan,
 )
 
+cors_origins = settings.CORS_ORIGINS or ["*"]
+allow_wildcard = "*" in cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=["*"] if allow_wildcard else cors_origins,
+    allow_credentials=not allow_wildcard,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(self), geolocation=(self)",
+    )
+    return response
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    # Log exc here if needed
+    request_id = str(uuid.uuid4())[:12]
+    logger.exception("Unhandled error [%s] on %s %s", request_id, request.method, request.url.path)
+    is_prod = str(settings.ENVIRONMENT).strip().lower() == "production"
+    detail = (
+        f"Internal server error (ref: {request_id})"
+        if is_prod
+        else str(exc)
+    )
     response = JSONResponse(
         status_code=500,
-        content={"detail": str(exc)},
+        content={"detail": detail, "request_id": request_id},
     )
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Headers"] = "*"
@@ -68,47 +108,59 @@ frontend_dir = PROJECT_DIR / "frontend"
 if frontend_dir.exists():
     app.mount("/frontend", StaticFiles(directory=frontend_dir, html=True), name="frontend")
 
+
+def _resolve_asset(filename: str):
+    backend_asset = BACKEND_DIR / "assets" / filename
+    if backend_asset.exists():
+        return backend_asset
+    project_asset = PROJECT_DIR / "assets" / filename
+    if project_asset.exists():
+        return project_asset
+    return None
+
+
 # Safe browser download endpoint
 @app.get("/api/download/safe-browser")
 async def download_safe_browser():
-    file_path = PROJECT_DIR / "assets" / "ExamGuardSafeBrowser.exe"
-    if not file_path.exists():
+    file_path = _resolve_asset("ExamGuardSafeBrowser.exe")
+    if not file_path:
         raise HTTPException(status_code=404, detail="Safe browser installer not found")
     return FileResponse(path=file_path, filename="ExamGuardSafeBrowser.exe", media_type="application/octet-stream")
 
+
 # SEB config download endpoint
 @app.get("/api/download/seb-config")
-
-
-
-
-
-
 async def download_seb_config(token: str | None = None):
-    from app.config import get_settings
-    import re
-    settings = get_settings()
-    base = getattr(settings, "FRONTEND_URL", "https://examguard-ai.vercel.app").rstrip('/')
-    # Token aaya to usi token ke saath StartURL banao
+    base = getattr(settings, "FRONTEND_URL", "https://examguard-ai.vercel.app").rstrip("/")
     start_url = f"{base}/exam?token={token}" if token else f"{base}/exam"
 
-    template_path = PROJECT_DIR / "assets" / "ExamConfig.seb"
-    if template_path.exists():
+    template_path = _resolve_asset("ExamConfig.seb")
+    if template_path:
         content = template_path.read_text(encoding="utf-8")
-        # startURL ko replace karo
         content = re.sub(r'<key name="startURL">.*?</key>', f'<key name="startURL">{start_url}</key>', content, flags=re.DOTALL)
-        content = re.sub(r'https://examguard-ai-317p.onrender.com', start_url, content)
+        content = re.sub(r'https://examguard-ai-317p\.onrender\.com', start_url, content)
     else:
         content = f'<seb><config><key name="startURL">{start_url}</key></config></seb>'
 
-    from fastapi.responses import Response
-    return Response(content=content, media_type="application/x-safe-exam-browser-config", headers={"Content-Disposition": 'attachment; filename="ExamConfig.seb"'})
+    return Response(
+        content=content,
+        media_type="application/x-safe-exam-browser-config",
+        headers={"Content-Disposition": 'attachment; filename="ExamConfig.seb"'},
+    )
+
+
 app.include_router(auth.router, prefix="/api")
 app.include_router(contest.router, prefix="/api")
 app.include_router(exam.router, prefix="/api")
 app.include_router(questions.router, prefix="/api")
 app.include_router(tracking.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(admin_portal.router, prefix="/api")
+app.include_router(super_admin.router, prefix="/api")
+app.include_router(teacher.router, prefix="/api")
+app.include_router(invigilator.router, prefix="/api")
+app.include_router(parent.router, prefix="/api")
+app.include_router(notifications.router, prefix="/api")
 app.include_router(proctor.router, prefix="/api")
 app.include_router(invigilator_ws.router, prefix="/api")
 app.include_router(invigilator_ws.rest_router, prefix="/api")

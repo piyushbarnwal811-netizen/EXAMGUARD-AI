@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Teacher Portal | ExamGuard AI</title>
+    <link rel="stylesheet" href="../css/style.css" />
+  </head>
+  <body>
+    <div id="portalToastContainer" class="toast-container" aria-live="polite"></div>
+
+    <div class="portal-shell">
+      <aside class="portal-sidebar" id="portalSidebar">
+        <div class="portal-brand-box">
+          <div class="brand" style="font-size:1.15rem;">ExamGuard AI</div>
+          <div class="portal-role-badge">Faculty · Teacher Portal</div>
+        </div>
+        <nav class="portal-nav-list" aria-label="Teacher navigation">
+          <button type="button" class="portal-nav-item active" data-section-target="overview">📊 Dashboard</button>
+          <button type="button" class="portal-nav-item" data-section-target="classes">📚 My Classes &amp; Batches</button>
+          <button type="button" class="portal-nav-item" data-section-target="questions">📝 Question Bank</button>
+          <button type="button" class="portal-nav-item" data-section-target="exams">📅 My Examinations</button>
+          <button type="button" class="portal-nav-item" data-section-target="evaluations">✍️ Submissions &amp; Grading</button>
+          <button type="button" class="portal-nav-item" data-section-target="analytics">📈 Weak-Topic Analytics</button>
+          <button type="button" class="portal-nav-item" data-section-target="profile">👤 Profile &amp; Password</button>
+        </nav>
+        <div style="padding-top:12px; border-top:1px solid var(--line);">
+          <button type="button" class="button-danger btn-sm" style="width:100%;" data-portal-logout>Logout</button>
+        </div>
+      </aside>
+
+      <div class="portal-main">
+        <header class="portal-topbar">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <button type="button" class="button-secondary btn-sm portal-mobile-toggle" id="portalMobileToggle">☰ Menu</button>
+            <div>
+              <h2 style="margin:0; font-size:1.1rem;" id="teacherHeaderTitle">Teacher Workspace</h2>
+              <span class="muted" id="teacherIdentity" style="font-size:0.8rem;">Loading faculty profile...</span>
+            </div>
+          </div>
+          <div class="portal-topbar-actions">
+            <button type="button" class="button-secondary btn-sm" id="portalNotifBell">🔔 Alerts <span id="portalNotifBadge" class="portal-badge ok" style="display:none;">0</span></button>
+          </div>
+        </header>
+
+        <main class="portal-content">
+          <!-- OVERVIEW -->
+          <section class="portal-section active" id="sec-overview">
+            <div class="portal-kpi-grid" id="tKpiGrid"></div>
+            <div class="card">
+              <h3 style="margin-top:0;">My Recent Examinations</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Title</th><th>Type</th><th>Mode</th><th>Status</th><th>Results</th></tr></thead>
+                  <tbody id="tRecentExamsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- CLASSES & BATCHES -->
+          <section class="portal-section" id="sec-classes">
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:16px; margin-bottom:20px;">
+              <div class="card"><h3 style="margin-top:0;">Assigned Courses</h3><div id="tCoursesList"></div></div>
+              <div class="card"><h3 style="margin-top:0;">Assigned Subjects</h3><div id="tSubjectsList"></div></div>
+              <div class="card"><h3 style="margin-top:0;">Assigned Batches</h3><div id="tBatchesList"></div></div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Assigned Batch Students</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Roll No</th><th>Student Name</th><th>Email</th><th>Batch ID</th><th>Status</th></tr></thead>
+                  <tbody id="tStudentsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- QUESTION BANK -->
+          <section class="portal-section" id="sec-questions">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Create Question</h3>
+              <form id="tQuestionForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+                <input type="hidden" name="question_id" id="tEditQId" />
+                <label style="grid-column: 1 / -1;">Question Text <textarea name="question_text" rows="2" required></textarea></label>
+                <label>Option A <input name="option_a" required /></label>
+                <label>Option B <input name="option_b" required /></label>
+                <label>Option C <input name="option_c" required /></label>
+                <label>Option D <input name="option_d" required /></label>
+                <label>Correct Option
+                  <select name="correct_option"><option>A</option><option>B</option><option>C</option><option>D</option></select>
+                </label>
+                <label>Subject <input name="subject_name" placeholder="Physics / DSA" /></label>
+                <label>Topic <input name="topic" placeholder="Kinematics / Trees" /></label>
+                <label>Difficulty
+                  <select name="difficulty"><option>Easy</option><option selected>Medium</option><option>Hard</option></select>
+                </label>
+                <label>Marks <input name="marks" type="number" step="0.5" value="4" /></label>
+                <label>Negative Marks <input name="negative_marks" type="number" step="0.25" value="1" /></label>
+                <div style="grid-column: 1 / -1; display:flex; gap:8px;">
+                  <button type="submit" class="button">Save Question</button>
+                  <button type="button" class="button-secondary" id="tResetQForm">Reset</button>
+                </div>
+              </form>
+            </div>
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+                <h3 style="margin:0;">My Question Bank</h3>
+                <div style="display:flex; gap:8px;">
+                  <input type="text" id="tQSearch" placeholder="Search question or topic..." />
+                  <button type="button" class="button-secondary btn-sm" id="tQFilterBtn">Search</button>
+                </div>
+              </div>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Question</th><th>Subject / Topic</th><th>Diff</th><th>Answer</th><th>Actions</th></tr></thead>
+                  <tbody id="tQuestionsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- EXAMS -->
+          <section class="portal-section" id="sec-exams">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Create Examination for Assigned Batch</h3>
+              <form id="tExamForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+                <label>Exam Title <input name="title" required placeholder="Weekly Physics Mock #4" /></label>
+                <label>Mode <select name="exam_mode"><option value="MCQ">MCQ</option><option value="CODING">CODING</option><option value="MIXED">MIXED</option></select></label>
+                <label>Type <select name="exam_type"><option value="SCHEDULED">Scheduled</option><option value="PRACTICE">Practice</option><option value="MOCK">Mock Test</option></select></label>
+                <label>Batch <select name="batch_id" id="tExamBatchSelect"><option value="">Select Batch (optional)</option></select></label>
+                <label>Duration (mins) <input name="duration_minutes" type="number" min="1" value="60" /></label>
+                <label>Passing Marks <input name="passing_marks" type="number" step="0.5" value="20" /></label>
+                <label>Negative Marking <input name="negative_marking" type="number" step="0.25" value="0" /></label>
+                <label>Status <select name="status"><option value="LIVE">LIVE</option><option value="SCHEDULED">SCHEDULED</option><option value="DRAFT">DRAFT</option></select></label>
+                <div style="grid-column: 1 / -1;"><button type="submit" class="button">Create Exam</button></div>
+              </form>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Exam Title</th><th>Mode / Type</th><th>Duration</th><th>Status</th><th>Results</th></tr></thead>
+                <tbody id="tExamsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- EVALUATIONS -->
+          <section class="portal-section" id="sec-evaluations">
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Exam</th><th>Student</th><th>Status</th><th>Score</th><th>Trust</th><th>Evaluate</th></tr></thead>
+                <tbody id="tSubmissionsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- ANALYTICS -->
+          <section class="portal-section" id="sec-analytics">
+            <div class="card" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
+              <div>
+                <h3 style="margin:0;">Class Weak-Topic Analytics</h3>
+                <p class="muted" style="margin:4px 0 0;">Topics ordered from lowest to highest class accuracy.</p>
+              </div>
+              <button type="button" class="button-secondary btn-sm" id="tExportCsvBtn">⬇ Export CSV</button>
+            </div>
+            <div class="card"><div id="tTopicChart"></div></div>
+          </section>
+
+          <!-- PROFILE -->
+          <section class="portal-section" id="sec-profile">
+            <div class="card" style="max-width:480px;">
+              <h3 style="margin-top:0;">Change Password</h3>
+              <form id="tChangePwForm" style="display:grid; gap:10px;">
+                <label>Current Password <input type="password" name="current_password" required /></label>
+                <label>New Password (min 6 chars) <input type="password" name="new_password" minlength="6" required /></label>
+                <button type="submit" class="button">Update Password</button>
+              </form>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <aside class="portal-notif-drawer" id="portalNotifDrawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Notifications</h3>
+        <button type="button" class="button-secondary btn-sm" id="portalNotifClose">✕</button>
+      </div>
+      <button type="button" class="button-secondary btn-sm" id="portalNotifReadAll" style="margin-bottom:12px;">Mark All Read</button>
+      <div id="portalNotifList" style="overflow-y:auto; flex:1;"></div>
+    </aside>
+
+    <script src="../js/portal_shell.js"></script>
+    <script src="../js/teacher.js"></script>
+  </body>
+</html>

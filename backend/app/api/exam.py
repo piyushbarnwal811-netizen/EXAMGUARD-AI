@@ -10,14 +10,32 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import Response as FastApiResponse
 from fastapi.concurrency import run_in_threadpool
 import pandas as pd
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.core.security import require_admin, require_student
-from app.db.models import ExamLog, ExamSession, Question, Response, Student
+from app.core.security import (
+    create_access_token,
+    get_subject_institute_id,
+    require_admin,
+    require_student,
+    require_teacher,
+    require_tenant_institute_id,
+)
+from app.db.models import (
+    Exam,
+    ExamAssignment,
+    ExamLog,
+    ExamSession,
+    Institute,
+    InstituteSettings,
+    Question,
+    Response,
+    Student,
+)
 from app.db.session import get_db
+from app.services.audit_service import record_audit_log
 from app.schemas.exam import (
     AnswerSubmit,
     BulkQuestionImportResult,
@@ -80,8 +98,35 @@ async def get_questions(
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> list[QuestionOut]:
-    result = await db.execute(select(Question).order_by(Question.id))
-    questions = result.scalars().all()
+    exam_id = subject.get("exam_id")
+    inst_id = get_subject_institute_id(subject)
+
+    questions = []
+    if exam_id:
+        res = await db.execute(
+            select(Question).where(Question.exam_id == int(exam_id)).order_by(Question.id)
+        )
+        questions = res.scalars().all()
+
+    if not questions and inst_id is not None:
+        res = await db.execute(
+            select(Question)
+            .where(Question.institute_id == int(inst_id))
+            .order_by(Question.id)
+        )
+        questions = res.scalars().all()
+
+    if not questions:
+        res = await db.execute(
+            select(Question)
+            .where(Question.institute_id.is_(None))
+            .order_by(Question.id)
+        )
+        questions = res.scalars().all()
+        if not questions:
+            res = await db.execute(select(Question).order_by(Question.id))
+            questions = res.scalars().all()
+
     student_id = int(subject.get("student_id", 1))
 
     # Deterministic shuffling per student
@@ -224,10 +269,19 @@ async def submit_answer(
     if response:
         response.selected_option = payload.selected_option
         response.timestamp = submitted_at
+        if response.session_id is None:
+            response.session_id = session.id
+        if response.institute_id is None:
+            response.institute_id = session.institute_id
+        if response.exam_id is None:
+            response.exam_id = session.exam_id
         await db.commit()
     else:
         db.add(
             Response(
+                institute_id=session.institute_id or get_subject_institute_id(subject),
+                exam_id=session.exam_id or subject.get("exam_id"),
+                session_id=session.id,
                 student_id=student_id,
                 question_id=payload.question_id,
                 selected_option=payload.selected_option,
@@ -299,11 +353,31 @@ async def save_timestamp(
 
 @router.get("/admin/questions", response_model=list[QuestionAdminOut])
 async def list_admin_questions(
+    search: str | None = Query(default=None),
+    subject_name: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None),
+    review_status: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> list[QuestionAdminOut]:
-    result = await db.execute(select(Question).order_by(Question.id))
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Question).order_by(Question.id.desc())
+    if tenant_id is not None:
+        stmt = stmt.where(Question.institute_id == tenant_id)
+    if subject_name:
+        stmt = stmt.where(Question.subject_name == subject_name.strip())
+    if difficulty:
+        stmt = stmt.where(Question.difficulty == difficulty.strip())
+    if review_status:
+        stmt = stmt.where(Question.review_status == review_status.strip().upper())
+    result = await db.execute(stmt)
     questions = result.scalars().all()
+    if search:
+        term = search.strip().lower()
+        questions = [
+            q for q in questions
+            if term in q.question_text.lower() or (q.topic and term in q.topic.lower())
+        ]
     return [
         QuestionAdminOut(
             id=q.id,
@@ -313,18 +387,83 @@ async def list_admin_questions(
             option_c=q.option_c,
             option_d=q.option_d,
             correct_option=q.correct_option,
+            exam_id=q.exam_id,
+            subject_name=q.subject_name,
+            topic=q.topic,
+            difficulty=q.difficulty,
+            marks=q.marks,
+            negative_marks=q.negative_marks,
+            explanation=q.explanation,
+            source=q.source,
+            review_status=q.review_status,
         )
         for q in questions
     ]
+
+
+@router.put("/admin/questions/{question_id}", response_model=QuestionAdminOut)
+async def update_admin_question(
+    question_id: int,
+    payload: QuestionCreate,
+    subject_name: str | None = Query(default=None),
+    topic: str | None = Query(default=None),
+    difficulty: str | None = Query(default=None),
+    review_status: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_teacher),
+) -> QuestionAdminOut:
+    tenant_id = require_tenant_institute_id(admin)
+    q = await db.get(Question, question_id)
+    if not q:
+        raise HTTPException(status_code=404, detail="Question not found")
+    if tenant_id is not None and q.institute_id != tenant_id:
+        raise HTTPException(status_code=403, detail="Access denied: Question belongs to another institute.")
+    q.question_text = payload.question_text
+    q.option_a = payload.option_a
+    q.option_b = payload.option_b
+    q.option_c = payload.option_c
+    q.option_d = payload.option_d
+    q.correct_option = payload.correct_option
+    if subject_name is not None:
+        q.subject_name = subject_name.strip() or None
+    if topic is not None:
+        q.topic = topic.strip() or None
+    if difficulty is not None:
+        q.difficulty = difficulty.strip()
+    if review_status is not None:
+        q.review_status = review_status.strip().upper()
+    await db.commit()
+    await db.refresh(q)
+    return QuestionAdminOut(
+        id=q.id,
+        question=q.question_text,
+        option_a=q.option_a,
+        option_b=q.option_b,
+        option_c=q.option_c,
+        option_d=q.option_d,
+        correct_option=q.correct_option,
+        exam_id=q.exam_id,
+        subject_name=q.subject_name,
+        topic=q.topic,
+        difficulty=q.difficulty,
+        marks=q.marks,
+        negative_marks=q.negative_marks,
+        explanation=q.explanation,
+        source=q.source,
+        review_status=q.review_status,
+    )
 
 
 @router.post("/admin/questions", response_model=QuestionAdminOut, status_code=status.HTTP_201_CREATED)
 async def create_admin_question(
     payload: QuestionCreate,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> QuestionAdminOut:
+    tenant_id = require_tenant_institute_id(admin)
     question = Question(
+        institute_id=tenant_id,
+        created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
         question_text=payload.question_text,
         option_a=payload.option_a,
         option_b=payload.option_b,
@@ -346,15 +485,43 @@ async def create_admin_question(
     )
 
 
+@router.delete("/admin/questions/all")
+async def delete_all_admin_questions(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
+) -> dict[str, str]:
+    """Deletes MCQ questions scoped to the caller's institute (or all if Super Admin)."""
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = delete(Question)
+    if tenant_id is not None:
+        stmt = stmt.where(Question.institute_id == tenant_id)
+    await db.execute(stmt)
+    await db.commit()
+    return {"status": "cleared", "message": "Objective questions have been deleted."}
+
+
 @router.delete("/admin/questions/{question_id}")
 async def delete_admin_question(
     question_id: int,
+    force: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> dict[str, str | int]:
+    tenant_id = require_tenant_institute_id(admin)
     question = await db.get(Question, question_id)
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
+    if tenant_id is not None and question.institute_id != tenant_id:
+        raise HTTPException(status_code=403, detail="Access denied: Question belongs to another institute.")
+    if not force:
+        used = (
+            await db.execute(select(Response.id).where(Response.question_id == question_id).limit(1))
+        ).first()
+        if used:
+            raise HTTPException(
+                status_code=409,
+                detail="Question has student responses. Pass force=true to override deletion.",
+            )
     await db.delete(question)
     await db.commit()
     return {"status": "deleted", "question_id": question_id}
@@ -459,9 +626,10 @@ def _parse_sheet_to_questions(content: bytes, filename: str) -> tuple[list[dict]
 async def upload_questions_sheet(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> BulkQuestionImportResult:
     """Imports objective MCQs in bulk from Excel (.xlsx, .xls) or CSV spreadsheet."""
+    tenant_id = require_tenant_institute_id(admin)
     filename = file.filename or ""
     if not (filename.lower().endswith(".xlsx") or filename.lower().endswith(".xls") or filename.lower().endswith(".csv")):
         raise HTTPException(
@@ -472,6 +640,8 @@ async def upload_questions_sheet(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(content) > settings.MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 10 MB limit.")
 
     parsed_rows, errors = await run_in_threadpool(_parse_sheet_to_questions, content, filename)
 
@@ -483,6 +653,8 @@ async def upload_questions_sheet(
 
     new_questions = [
         Question(
+            institute_id=tenant_id,
+            created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
             question_text=r["question_text"],
             option_a=r["option_a"],
             option_b=r["option_b"],
@@ -508,14 +680,17 @@ async def upload_questions_sheet(
 async def create_bulk_questions(
     payload: list[QuestionCreate],
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> BulkQuestionImportResult:
     """Inserts a list of parsed questions into the database in a single transaction."""
     if not payload:
         raise HTTPException(status_code=400, detail="Question list cannot be empty.")
 
+    tenant_id = require_tenant_institute_id(admin)
     new_questions = [
         Question(
+            institute_id=tenant_id,
+            created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
             question_text=p.question_text,
             option_a=p.option_a,
             option_b=p.option_b,
@@ -606,21 +781,35 @@ async def download_question_template(
         )
 
 
+def _generate_mcqs_via_gemini(api_key: str, model_name: str, prompt: str) -> str:
+    try:
+        import google.generativeai as genai_legacy
+        genai_legacy.configure(api_key=api_key)
+        model = genai_legacy.GenerativeModel(model_name)
+        resp = model.generate_content(prompt)
+        return getattr(resp, "text", "") or ""
+    except ImportError:
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(model=model_name, contents=prompt)
+        return getattr(resp, "text", "") or ""
+
+
 @router.post("/admin/questions/generate-ai-mcqs")
 async def generate_ai_mcqs(
     payload: GenerateAiMcqsRequest,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ) -> dict:
-    """Generates objective MCQs using Gemini AI (with intelligent fallback)."""
+    """Generates objective MCQs using Gemini AI (with transparent fallback flag)."""
     settings = get_settings()
+    tenant_id = require_tenant_institute_id(admin)
     api_key = getattr(settings, "GEMINI_API_KEY", "") or os.environ.get("GEMINI_API_KEY", "")
     questions_list: list[dict] = []
+    used_fallback = False
 
-    if api_key:
+    if api_key and getattr(settings, "GEMINI_REMOTE_ENABLED", True):
         try:
-            from google import genai
-            client = genai.Client(api_key=api_key)
             prompt = (
                 f"Generate exactly {payload.count} multiple choice questions (MCQs) for the topic '{payload.topic}' with difficulty '{payload.difficulty}'.\n"
                 "Return ONLY a raw JSON array of objects with keys:\n"
@@ -632,11 +821,8 @@ async def generate_ai_mcqs(
                 '  "correct_option": "A", "B", "C", or "D"\n'
                 "No markdown, no backticks, only JSON array."
             )
-            response = client.models.generate_content(
-                model=getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash"),
-                contents=prompt,
-            )
-            raw = response.text or ""
+            model_name = getattr(settings, "GEMINI_MODEL", "gemini-flash-latest")
+            raw = await run_in_threadpool(_generate_mcqs_via_gemini, api_key, model_name, prompt)
             raw = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.IGNORECASE)
             raw = re.sub(r"\s*```$", "", raw.strip()).strip()
             loaded = json.loads(raw)
@@ -656,9 +842,8 @@ async def generate_ai_mcqs(
         except Exception as e:
             logger.warning(f"Gemini MCQ generation failed: {e}. Falling back to domain generator.")
 
-    # Fallback algorithmic / domain generator if AI key not configured or failed
     if not questions_list:
-        topic_lower = payload.topic.lower()
+        used_fallback = True
         templates = [
             ("Which concept in {topic} is primarily used to optimize time performance?", "Caching / Memoization", "Infinite Recursion", "Linear Searching", "Random Delay", "A"),
             ("What is a core advantage of using {topic} in enterprise systems?", "Modularity and maintainability", "Guaranteed zero memory usage", "Elimination of all errors", "Automatic hardware acceleration", "A"),
@@ -672,9 +857,8 @@ async def generate_ai_mcqs(
 
         import random
         selected_templates = templates[:payload.count]
-        for idx, (tmpl, opt1, opt2, opt3, opt4, correct) in enumerate(selected_templates):
+        for idx, (tmpl, opt1, opt2, opt3, opt4, _correct) in enumerate(selected_templates):
             q_text = tmpl.format(topic=payload.topic.title())
-            # Shuffle options deterministically
             opts = [opt1, opt2, opt3, opt4]
             random.seed(hash(payload.topic) + idx)
             random.shuffle(opts)
@@ -691,6 +875,10 @@ async def generate_ai_mcqs(
     if payload.save_immediately and questions_list:
         db_items = [
             Question(
+                institute_id=tenant_id,
+                topic=payload.topic.strip(),
+                difficulty=payload.difficulty,
+                created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
                 question_text=q["question_text"],
                 option_a=q["option_a"],
                 option_b=q["option_b"],
@@ -708,23 +896,13 @@ async def generate_ai_mcqs(
         "topic": payload.topic,
         "count": len(questions_list),
         "saved_to_db": payload.save_immediately,
+        "used_fallback": used_fallback,
         "questions": questions_list,
     }
 
 
-@router.delete("/admin/questions/all")
-async def delete_all_admin_questions(
-    db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
-) -> dict[str, str]:
-    """Deletes all MCQ questions from the database."""
-    await db.execute(delete(Question))
-    await db.commit()
-    return {"status": "cleared", "message": "All objective questions have been deleted."}
-
-
 # ---------------------------------------------------------------------------
-# COACHING PUBLISH & BRANDED SHAREABLE LINKS
+# COACHING PUBLISH & PERSISTED BRANDED EXAMS
 # ---------------------------------------------------------------------------
 published_coaching_exams: dict[str, dict] = {}
 
@@ -739,31 +917,76 @@ def _slugify(text: str) -> str:
 @router.post("/admin/publish-coaching-exam", response_model=PublishCoachingExamResponse)
 async def publish_coaching_exam(
     payload: PublishCoachingExamRequest,
-    _admin: dict[str, object] = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> PublishCoachingExamResponse:
-    """Publishes the current objective MCQ test for a specific coaching/institute and creates a shareable link."""
+    """Persists and publishes the objective MCQ test for a coaching institute."""
     import secrets
     import urllib.parse
     settings = get_settings()
     base_url = getattr(settings, "FRONTEND_URL", "https://examguard-ai.vercel.app").rstrip("/")
+    tenant_id = require_tenant_institute_id(admin)
 
-    coaching_slug = _slugify(payload.coaching_name)
+    # Lock coaching name for non-super-admin coaching accounts
+    effective_coaching = (
+        str(admin.get("institute_name") or payload.coaching_name).strip()
+        if admin.get("role") in {"coaching_admin", "institute_admin"}
+        else payload.coaching_name.strip()
+    )
+
+    if tenant_id is None and effective_coaching:
+        inst_res = await db.execute(
+            select(Institute).where(func.lower(Institute.name) == effective_coaching.lower()).limit(1)
+        )
+        matched_inst = inst_res.scalar_one_or_none()
+        if matched_inst:
+            tenant_id = matched_inst.id
+
+    coaching_slug = _slugify(effective_coaching)
     exam_slug = _slugify(payload.exam_title)
     unique_suffix = secrets.token_hex(3)
     slug = f"{coaching_slug}-{exam_slug}-{unique_suffix}"
+    instructions_text = payload.instructions or "Please keep your camera enabled and avoid switching tabs."
+
+    persisted_exam = Exam(
+        institute_id=tenant_id,
+        slug=slug,
+        title=payload.exam_title.strip(),
+        coaching_name=effective_coaching,
+        exam_mode="MCQ",
+        duration_minutes=payload.duration_minutes,
+        instructions=instructions_text,
+        status="LIVE",
+        enrollment_mode="OPEN_LINK",
+        created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
+    )
+    db.add(persisted_exam)
+    await db.flush()
+    await record_audit_log(
+        db,
+        action="COACHING_EXAM_PUBLISHED",
+        resource_type="exam",
+        resource_id=persisted_exam.id,
+        actor_identifier=str(admin.get("sub") or "admin"),
+        actor_role=str(admin.get("role") or "admin"),
+        institute_id=tenant_id,
+        details={"slug": slug, "duration_minutes": payload.duration_minutes},
+    )
+    await db.commit()
 
     exam_data = {
+        "id": persisted_exam.id,
         "slug": slug,
-        "coaching_name": payload.coaching_name.strip(),
+        "coaching_name": effective_coaching,
         "exam_title": payload.exam_title.strip(),
         "duration_minutes": payload.duration_minutes,
-        "instructions": payload.instructions or "Please keep your camera enabled and avoid switching tabs.",
-        "published_at": datetime.now(timezone.utc).isoformat(),
+        "instructions": instructions_text,
+        "published_at": persisted_exam.created_at.isoformat() if persisted_exam.created_at else datetime.now(timezone.utc).isoformat(),
     }
     published_coaching_exams[slug] = exam_data
 
     query_params = urllib.parse.urlencode({
-        "coaching": payload.coaching_name.strip(),
+        "coaching": effective_coaching,
         "exam": payload.exam_title.strip(),
         "duration": payload.duration_minutes,
         "exam_id": slug,
@@ -772,7 +995,7 @@ async def publish_coaching_exam(
 
     whatsapp_text = (
         f"📝 *Online Proctored Exam Announcement*\n"
-        f"🏛️ *Institute:* {payload.coaching_name.strip()}\n"
+        f"🏛️ *Institute:* {effective_coaching}\n"
         f"📚 *Exam:* {payload.exam_title.strip()}\n"
         f"⏱️ *Duration:* {payload.duration_minutes} Minutes\n"
         f"📱 *Device:* 100% Mobile & PC Friendly\n\n"
@@ -784,7 +1007,7 @@ async def publish_coaching_exam(
     return PublishCoachingExamResponse(
         status="published",
         slug=slug,
-        coaching_name=payload.coaching_name.strip(),
+        coaching_name=effective_coaching,
         exam_title=payload.exam_title.strip(),
         duration_minutes=payload.duration_minutes,
         shareable_url=shareable_url,
@@ -793,27 +1016,58 @@ async def publish_coaching_exam(
 
 
 @router.get("/coaching-exam/{slug}")
-async def get_published_coaching_exam(slug: str):
-    """Retrieves published coaching exam metadata by slug."""
+async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_db)):
+    """Retrieves persisted coaching exam metadata by slug."""
+    res = await db.execute(select(Exam).where(Exam.slug == slug))
+    exam_row = res.scalar_one_or_none()
+    if exam_row:
+        return {
+            "id": exam_row.id,
+            "slug": exam_row.slug,
+            "coaching_name": exam_row.coaching_name,
+            "exam_title": exam_row.title,
+            "duration_minutes": exam_row.duration_minutes,
+            "instructions": exam_row.instructions,
+            "status": exam_row.status,
+            "published_at": exam_row.created_at.isoformat() if exam_row.created_at else None,
+        }
     data = published_coaching_exams.get(slug)
     if not data:
         raise HTTPException(status_code=404, detail="Coaching exam link not found or expired.")
     return data
 
 
-async def _build_coaching_submission_rows(db: AsyncSession) -> list[dict]:
-    """Builds candidate submission summaries using batched queries to scale cleanly."""
-    students = (await db.execute(select(Student).order_by(Student.id.desc()))).scalars().all()
+async def _build_coaching_submission_rows(
+    db: AsyncSession,
+    tenant_id: int | None = None,
+    my_institute_name: str | None = None,
+) -> list[dict]:
+    """Builds candidate submission summaries using batched, tenant-scoped queries."""
+    student_stmt = select(Student).order_by(Student.id.desc())
+    if tenant_id is not None:
+        student_stmt = student_stmt.where(
+            or_(Student.institute_id == tenant_id, Student.institute_id.is_(None))
+        )
+    students = (await db.execute(student_stmt)).scalars().all()
     if not students:
         return []
 
-    questions = (await db.execute(select(Question))).scalars().all()
+    student_ids = [s.id for s in students]
+
+    q_stmt = select(Question)
+    if tenant_id is not None:
+        q_stmt = q_stmt.where(
+            or_(Question.institute_id == tenant_id, Question.institute_id.is_(None))
+        )
+    questions = (await db.execute(q_stmt)).scalars().all()
     q_map = {q.id: q.correct_option for q in questions}
     total_questions = len(questions)
 
     sessions = (
         await db.execute(
-            select(ExamSession).order_by(ExamSession.student_id, ExamSession.start_time.desc(), ExamSession.id.desc())
+            select(ExamSession)
+            .where(ExamSession.student_id.in_(student_ids))
+            .order_by(ExamSession.student_id, ExamSession.start_time.desc(), ExamSession.id.desc())
         )
     ).scalars().all()
     latest_session_by_student: dict[int, ExamSession] = {}
@@ -821,7 +1075,9 @@ async def _build_coaching_submission_rows(db: AsyncSession) -> list[dict]:
         if sess.student_id not in latest_session_by_student:
             latest_session_by_student[sess.student_id] = sess
 
-    all_responses = (await db.execute(select(Response))).scalars().all()
+    all_responses = (
+        await db.execute(select(Response).where(Response.student_id.in_(student_ids)))
+    ).scalars().all()
     responses_by_student: dict[int, list[Response]] = {}
     for resp in all_responses:
         responses_by_student.setdefault(resp.student_id, []).append(resp)
@@ -830,9 +1086,10 @@ async def _build_coaching_submission_rows(db: AsyncSession) -> list[dict]:
         await db.execute(
             select(ExamLog.student_id, func.count(ExamLog.id))
             .where(
+                ExamLog.student_id.in_(student_ids),
                 ExamLog.event_type.in_(
                     ["MOBILE_PHONE_DETECTED", "MOBILE_DEVICE_DETECTED", "SECONDARY_PHONE_CHEATING"]
-                )
+                ),
             )
             .group_by(ExamLog.student_id)
         )
@@ -840,8 +1097,25 @@ async def _build_coaching_submission_rows(db: AsyncSession) -> list[dict]:
     phone_count_by_student = {sid: int(cnt) for sid, cnt in phone_rows}
 
     rows: list[dict] = []
+    my_inst_lower = my_institute_name.strip().lower() if my_institute_name else None
     for s in students:
         session = latest_session_by_student.get(s.id)
+        record_inst_id = (session.institute_id if session else None) or s.institute_id
+        coaching_label = (session.location if session and session.location else "").strip()
+
+        if tenant_id is not None:
+            if record_inst_id is not None:
+                if int(record_inst_id) != int(tenant_id):
+                    continue
+            elif my_inst_lower:
+                if not coaching_label or (
+                    my_inst_lower not in coaching_label.lower()
+                    and coaching_label.lower() not in my_inst_lower
+                ):
+                    continue
+            else:
+                continue
+
         responses = responses_by_student.get(s.id, [])
         answered = len(responses)
         correct = sum(1 for r in responses if q_map.get(r.question_id) == r.selected_option)
@@ -864,21 +1138,18 @@ async def _build_coaching_submission_rows(db: AsyncSession) -> list[dict]:
 @router.get("/admin/coaching-submissions")
 async def list_coaching_submissions(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ):
-    """Lists candidate submissions for objective/coaching assessments with their score and status."""
-    rows = await _build_coaching_submission_rows(db)
+    """Lists candidate submissions for objective/coaching assessments with strict tenant isolation."""
+    tenant_id = require_tenant_institute_id(admin)
+    my_institute = str(admin.get("institute_name") or "").strip() or None
+    rows = await _build_coaching_submission_rows(db, tenant_id=tenant_id, my_institute_name=my_institute)
     records = []
-    my_institute = str(_admin.get("institute_name", "")).strip().lower() if _admin.get("role") == "coaching_admin" else None
 
     for row in rows:
         s = row["student"]
         session = row["session"]
         coaching_label = (session.location if session and session.location else "Direct Online Portal")
-
-        # If coaching admin, isolate to their coaching only
-        if my_institute and my_institute not in coaching_label.strip().lower() and coaching_label.strip().lower() not in my_institute:
-            continue
 
         started_at = (
             session.start_time.isoformat()
@@ -909,20 +1180,18 @@ async def list_coaching_submissions(
 @router.get("/admin/export-coaching-results")
 async def export_coaching_results(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_teacher),
 ):
-    """Exports candidate results as an in-memory, highly reliable Excel report."""
-    rows = await _build_coaching_submission_rows(db)
+    """Exports tenant-scoped candidate results as an in-memory Excel report."""
+    tenant_id = require_tenant_institute_id(admin)
+    my_institute = str(admin.get("institute_name") or "").strip() or None
+    rows = await _build_coaching_submission_rows(db, tenant_id=tenant_id, my_institute_name=my_institute)
     records = []
-    my_institute = str(_admin.get("institute_name", "")).strip().lower() if _admin.get("role") == "coaching_admin" else None
 
     for row in rows:
         s = row["student"]
         session = row["session"]
         coaching_label = session.location if session and session.location else "Coaching Portal"
-
-        if my_institute and my_institute not in coaching_label.strip().lower() and coaching_label.strip().lower() not in my_institute:
-            continue
 
         phone_count = row["phone_violations"]
         is_completed = row["is_completed"]
@@ -968,6 +1237,353 @@ async def export_coaching_results(
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+def _serialize_student_exam(ex: Exam) -> dict[str, Any]:
+    proctor_cfg = {}
+    if ex.proctor_config_json:
+        try:
+            proctor_cfg = json.loads(ex.proctor_config_json)
+        except Exception:
+            proctor_cfg = {}
+    return {
+        "id": ex.id,
+        "slug": ex.slug,
+        "title": ex.title,
+        "coaching_name": ex.coaching_name,
+        "exam_mode": ex.exam_mode,
+        "exam_type": ex.exam_type,
+        "duration_minutes": ex.duration_minutes,
+        "passing_marks": ex.passing_marks,
+        "negative_marking": ex.negative_marking,
+        "max_attempts": ex.max_attempts,
+        "status": ex.status,
+        "results_published": bool(ex.results_published),
+        "starts_at": ex.starts_at.isoformat() if ex.starts_at else None,
+        "ends_at": ex.ends_at.isoformat() if ex.ends_at else None,
+        "instructions": ex.instructions,
+        "proctor_config": proctor_cfg,
+    }
+
+
+async def _student_can_access_exam(db: AsyncSession, student: Student, ex: Exam) -> bool:
+    if ex.enrollment_mode != "ASSIGNED_ONLY":
+        return True
+    assigns = (
+        await db.execute(select(ExamAssignment).where(ExamAssignment.exam_id == ex.id))
+    ).scalars().all()
+    for a in assigns:
+        if a.student_id == student.id:
+            return True
+        if a.batch_id is not None and student.batch_id == a.batch_id:
+            return True
+    if ex.batch_id is not None and student.batch_id == ex.batch_id:
+        return True
+    if ex.course_id is not None and student.course_id == ex.course_id:
+        return True
+    return False
+
+
+@router.get("/student/portal-summary")
+async def get_student_portal_summary(
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> dict[str, Any]:
+    """Returns tenant-scoped profile, categorized exam tabs, and completed sessions for Student Portal."""
+    student_id = int(subject["student_id"])
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student profile not found.")
+
+    inst_id = student.institute_id or get_subject_institute_id(subject)
+    institute_name = str(subject.get("coaching_name") or "").strip() or None
+    if inst_id is not None and not institute_name:
+        inst = await db.get(Institute, int(inst_id))
+        if inst:
+            institute_name = inst.name
+
+    exam_stmt = select(Exam).where(Exam.status != "CANCELLED").order_by(Exam.id.desc())
+    if inst_id is not None:
+        exam_stmt = exam_stmt.where(Exam.institute_id == int(inst_id))
+    all_exams = (await db.execute(exam_stmt)).scalars().all()
+
+    accessible_exams = [ex for ex in all_exams if await _student_can_access_exam(db, student, ex)]
+
+    all_sessions = (
+        await db.execute(
+            select(ExamSession)
+            .where(ExamSession.student_id == student_id)
+            .order_by(ExamSession.start_time.desc())
+        )
+    ).scalars().all()
+
+    ongoing_exam_ids = {s.exam_id for s in all_sessions if s.end_time is None and s.exam_id is not None}
+    completed_exam_ids = {s.exam_id for s in all_sessions if s.end_time is not None and s.exam_id is not None}
+
+    exams_upcoming = [_serialize_student_exam(ex) for ex in accessible_exams if ex.status == "SCHEDULED"]
+    exams_available = [_serialize_student_exam(ex) for ex in accessible_exams if ex.status == "LIVE"]
+    exams_ongoing = [_serialize_student_exam(ex) for ex in accessible_exams if ex.id in ongoing_exam_ids]
+    exams_completed = [
+        _serialize_student_exam(ex)
+        for ex in accessible_exams
+        if ex.status == "ENDED" or ex.id in completed_exam_ids
+    ]
+
+    sessions = [s for s in all_sessions if s.end_time is not None]
+    q_stmt = select(Question)
+    if inst_id is not None:
+        q_stmt = q_stmt.where(or_(Question.institute_id == int(inst_id), Question.institute_id.is_(None)))
+    questions = (await db.execute(q_stmt)).scalars().all()
+    q_map = {q.id: q.correct_option for q in questions}
+    total_q = len(questions)
+
+    responses = (
+        await db.execute(select(Response).where(Response.student_id == student_id))
+    ).scalars().all()
+    answered = len(responses)
+    correct = sum(1 for r in responses if q_map.get(r.question_id) == r.selected_option)
+    pct = round((correct / total_q) * 100, 1) if total_q else None
+
+    return {
+        "student": {
+            "id": student.id,
+            "name": student.name,
+            "roll_no": student.roll_no,
+            "email": student.email,
+            "phone": student.phone,
+            "course_id": student.course_id,
+            "batch_id": student.batch_id,
+        },
+        "institute_id": inst_id,
+        "institute_name": institute_name,
+        "available_exams": exams_available,
+        "exams_upcoming": exams_upcoming,
+        "exams_available": exams_available,
+        "exams_ongoing": exams_ongoing,
+        "exams_completed": exams_completed,
+        "completed_sessions": [
+            {
+                "session_id": s.id,
+                "exam_id": s.exam_id,
+                "location": s.location,
+                "status": s.status,
+                "answered_count": answered,
+                "total_questions": total_q,
+                "score_percentage": pct,
+                "submitted_at": s.end_time.isoformat() if s.end_time else None,
+            }
+            for s in sessions
+        ],
+    }
+
+
+@router.post("/student/exams/{exam_id}/start")
+async def start_student_exam_session(
+    exam_id: int,
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> dict[str, Any]:
+    student_id = int(subject["student_id"])
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    exam = await db.get(Exam, exam_id)
+    if not exam or (student.institute_id is not None and exam.institute_id != student.institute_id):
+        raise HTTPException(status_code=404, detail="Examination not found for your institute.")
+    if exam.status != "LIVE":
+        raise HTTPException(status_code=403, detail=f"Examination is not currently live (status: {exam.status}).")
+    if not await _student_can_access_exam(db, student, exam):
+        raise HTTPException(status_code=403, detail="You are not assigned to this examination.")
+
+    now_utc = datetime.now(timezone.utc)
+    if exam.starts_at:
+        sa = exam.starts_at if exam.starts_at.tzinfo else exam.starts_at.replace(tzinfo=timezone.utc)
+        if now_utc < sa:
+            raise HTTPException(status_code=403, detail="Examination window has not started yet.")
+    if exam.ends_at:
+        ea = exam.ends_at if exam.ends_at.tzinfo else exam.ends_at.replace(tzinfo=timezone.utc)
+        if now_utc > ea:
+            raise HTTPException(status_code=403, detail="Examination window has ended.")
+
+    active_sess = (
+        await db.execute(
+            select(ExamSession)
+            .where(
+                ExamSession.student_id == student.id,
+                ExamSession.exam_id == exam.id,
+                ExamSession.end_time.is_(None),
+            )
+            .order_by(ExamSession.start_time.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if not active_sess:
+        completed_cnt = (
+            await db.execute(
+                select(func.count(ExamSession.id)).where(
+                    ExamSession.student_id == student.id,
+                    ExamSession.exam_id == exam.id,
+                    ExamSession.end_time.is_not(None),
+                )
+            )
+        ).scalar_one()
+        if int(completed_cnt or 0) >= exam.max_attempts:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Maximum attempts ({exam.max_attempts}) exhausted for this exam.",
+            )
+        active_sess = ExamSession(
+            institute_id=exam.institute_id,
+            exam_id=exam.id,
+            student_id=student.id,
+            ip_address="portal-launch",
+            location=exam.coaching_name,
+        )
+        db.add(active_sess)
+        await db.commit()
+        await db.refresh(active_sess)
+
+    token = create_access_token(
+        {
+            "sub": student.roll_no,
+            "role": "student",
+            "student_id": student.id,
+            "institute_id": exam.institute_id,
+            "exam_id": exam.id,
+            "duration_minutes": exam.duration_minutes,
+            "roll_no": student.roll_no,
+            "session_id": active_sess.id,
+            "candidate_name": student.name,
+            "coaching_name": exam.coaching_name,
+        }
+    )
+    proctor_cfg = {}
+    if exam.proctor_config_json:
+        try:
+            proctor_cfg = json.loads(exam.proctor_config_json)
+        except Exception:
+            proctor_cfg = {}
+
+    launch_page = "exam.html" if exam.exam_mode == "CODING" else "mcq-exam.html"
+    return {
+        "access_token": token,
+        "session_id": active_sess.id,
+        "exam_id": exam.id,
+        "slug": exam.slug,
+        "exam_mode": exam.exam_mode,
+        "duration_minutes": exam.duration_minutes,
+        "proctor_config": proctor_cfg,
+        "launch_url": f"{launch_page}?exam={exam.slug}",
+    }
+
+
+@router.get("/student/results")
+async def get_student_results(
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> list[dict[str, Any]]:
+    student_id = int(subject["student_id"])
+    rows = (
+        await db.execute(
+            select(ExamSession, Exam)
+            .outerjoin(Exam, Exam.id == ExamSession.exam_id)
+            .where(ExamSession.student_id == student_id, ExamSession.end_time.is_not(None))
+            .order_by(ExamSession.end_time.desc())
+        )
+    ).all()
+
+    resp_rows = (
+        await db.execute(
+            select(Response, Question)
+            .join(Question, Question.id == Response.question_id)
+            .where(Response.student_id == student_id)
+        )
+    ).all()
+
+    out = []
+    for sess, ex in rows:
+        is_published = bool(ex.results_published) if ex else True
+        if not is_published:
+            out.append(
+                {
+                    "session_id": sess.id,
+                    "exam_title": ex.title if ex else (sess.location or "Examination"),
+                    "results_published": False,
+                    "status": "RESULTS_PENDING",
+                    "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
+                }
+            )
+            continue
+
+        earned = sum(
+            (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
+            for r, q in resp_rows
+        )
+        max_m = sum(q.marks for _, q in resp_rows)
+        pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
+        out.append(
+            {
+                "session_id": sess.id,
+                "exam_id": ex.id if ex else None,
+                "exam_title": ex.title if ex else (sess.location or "Examination"),
+                "results_published": True,
+                "status": sess.status,
+                "score": round(float(earned), 2),
+                "max_marks": round(float(max_m), 2),
+                "percentage": pct,
+                "passed": earned >= (ex.passing_marks if ex else 0.0),
+                "trust_score": round(float(sess.trust_score), 1),
+                "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
+            }
+        )
+    return out
+
+
+@router.get("/student/performance")
+async def get_student_performance(
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> dict[str, Any]:
+    student_id = int(subject["student_id"])
+    resp_rows = (
+        await db.execute(
+            select(Response, Question)
+            .join(Question, Question.id == Response.question_id)
+            .where(Response.student_id == student_id)
+        )
+    ).all()
+
+    topic_map: dict[str, dict[str, int]] = {}
+    correct_total = 0
+    for resp, q in resp_rows:
+        tname = q.topic or q.subject_name or "General"
+        bucket = topic_map.setdefault(tname, {"attempts": 0, "correct": 0})
+        bucket["attempts"] += 1
+        if resp.selected_option == q.correct_option:
+            bucket["correct"] += 1
+            correct_total += 1
+
+    topics = [
+        {
+            "topic": t,
+            "attempts": st["attempts"],
+            "correct": st["correct"],
+            "accuracy_pct": round((st["correct"] / st["attempts"]) * 100.0, 1) if st["attempts"] else 0.0,
+        }
+        for t, st in topic_map.items()
+    ]
+    topics.sort(key=lambda x: x["accuracy_pct"])
+    overall_acc = round((correct_total / len(resp_rows)) * 100.0, 1) if resp_rows else 0.0
+    return {
+        "total_answered": len(resp_rows),
+        "total_correct": correct_total,
+        "overall_accuracy_pct": overall_acc,
+        "weak_topics": [t for t in topics if t["accuracy_pct"] < 60.0],
+        "strong_topics": [t for t in topics if t["accuracy_pct"] >= 60.0],
+        "topics": topics,
+    }
 
 
 

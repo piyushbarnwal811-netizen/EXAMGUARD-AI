@@ -116,6 +116,36 @@ def _failure_result(test_case: CodingTestCase, message: str) -> ExecutionCaseRes
     )
 
 
+MAX_OUTPUT_CHARS = 65536
+
+
+def _truncate_output(text: str) -> str:
+    if len(text) > MAX_OUTPUT_CHARS:
+        return text[:MAX_OUTPUT_CHARS] + "\n...[output truncated]"
+    return text
+
+
+def _posix_resource_limiter():
+    """Applies CPU and virtual memory caps inside child processes on POSIX hosts."""
+    if os.name == "nt":
+        return None
+    try:
+        import resource
+
+        def _set_limits():
+            cpu_limit = max(2, int(settings.PISTON_COMPILE_TIMEOUT_MS / 1000) + 2)
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
+            # 512 MB address space cap
+            mem_bytes = 512 * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (mem_bytes, mem_bytes))
+            # 10 MB output file size cap
+            resource.setrlimit(resource.RLIMIT_FSIZE, (10 * 1024 * 1024, 10 * 1024 * 1024))
+
+        return _set_limits
+    except Exception:
+        return None
+
+
 async def _run_local_process(
     command: Sequence[str],
     stdin: str,
@@ -130,6 +160,10 @@ async def _run_local_process(
     }
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        limiter = _posix_resource_limiter()
+        if limiter:
+            kwargs["preexec_fn"] = limiter
 
     process = await asyncio.create_subprocess_exec(*command, **kwargs)
     try:
@@ -138,16 +172,16 @@ async def _run_local_process(
             timeout=max(1, timeout_ms / 1000),
         )
         return LocalProcessResult(
-            stdout=stdout.decode(errors="replace"),
-            stderr=stderr.decode(errors="replace"),
+            stdout=_truncate_output(stdout.decode(errors="replace")),
+            stderr=_truncate_output(stderr.decode(errors="replace")),
             return_code=process.returncode,
         )
     except asyncio.TimeoutError:
         process.kill()
         stdout, stderr = await process.communicate()
         return LocalProcessResult(
-            stdout=stdout.decode(errors="replace"),
-            stderr=stderr.decode(errors="replace"),
+            stdout=_truncate_output(stdout.decode(errors="replace")),
+            stderr=_truncate_output(stderr.decode(errors="replace")),
             return_code=None,
             timed_out=True,
         )
@@ -255,8 +289,12 @@ async def _execute_single_case_locally(
     test_case: CodingTestCase,
     service_error: str = "",
 ) -> ExecutionCaseResult:
-    if not settings.LOCAL_CODE_EXECUTION_FALLBACK:
-        return _failure_result(test_case, service_error or "Execution service unavailable.")
+    is_prod = str(settings.ENVIRONMENT).strip().lower() == "production"
+    if not settings.LOCAL_CODE_EXECUTION_FALLBACK or is_prod:
+        return _failure_result(
+            test_case,
+            service_error or "Isolated code execution service unavailable in production.",
+        )
 
     with tempfile.TemporaryDirectory(prefix="examguard-code-") as tmp:
         workdir = Path(tmp)

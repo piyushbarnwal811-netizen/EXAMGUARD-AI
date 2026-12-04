@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Invigilator Portal | ExamGuard AI</title>
+    <link rel="stylesheet" href="../css/style.css" />
+  </head>
+  <body>
+    <div id="portalToastContainer" class="toast-container" aria-live="polite"></div>
+
+    <div class="portal-shell">
+      <aside class="portal-sidebar" id="portalSidebar">
+        <div class="portal-brand-box">
+          <div class="brand" style="font-size:1.15rem;">ExamGuard AI</div>
+          <div class="portal-role-badge">Proctoring · Invigilator</div>
+        </div>
+        <nav class="portal-nav-list" aria-label="Invigilator navigation">
+          <button type="button" class="portal-nav-item active" data-section-target="overview">📊 Dashboard</button>
+          <button type="button" class="portal-nav-item" data-section-target="exams">📋 Assigned Exams</button>
+          <button type="button" class="portal-nav-item" data-section-target="live">📡 Live Monitoring</button>
+          <button type="button" class="portal-nav-item" data-section-target="violations">🚨 Violation Review</button>
+          <button type="button" class="portal-nav-item" data-section-target="reports">📑 Incident Reports</button>
+          <button type="button" class="portal-nav-item" data-section-target="profile">👤 Profile &amp; Password</button>
+        </nav>
+        <div style="padding-top:12px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:8px;">
+          <a href="admin-live.html" class="button button-secondary btn-sm" style="text-align:center;">🎥 Fullscreen Cockpit</a>
+          <button type="button" class="button-danger btn-sm" data-portal-logout>Logout</button>
+        </div>
+      </aside>
+
+      <div class="portal-main">
+        <header class="portal-topbar">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <button type="button" class="button-secondary btn-sm portal-mobile-toggle" id="portalMobileToggle">☰ Menu</button>
+            <div>
+              <h2 style="margin:0; font-size:1.1rem;">Invigilation Command Portal</h2>
+              <span class="muted" id="invigIdentity" style="font-size:0.8rem;">Loading invigilator session...</span>
+            </div>
+          </div>
+          <div class="portal-topbar-actions">
+            <button type="button" class="button-secondary btn-sm" id="portalNotifBell">🔔 Alerts <span id="portalNotifBadge" class="portal-badge ok" style="display:none;">0</span></button>
+          </div>
+        </header>
+
+        <main class="portal-content">
+          <section class="portal-section active" id="sec-overview">
+            <div class="portal-kpi-grid" id="invKpiGrid"></div>
+            <div class="card">
+              <h3 style="margin-top:0;">Recent Alerts in Assigned Examinations</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Time</th><th>Student</th><th>Event</th><th>Status</th><th>Escalated</th></tr></thead>
+                  <tbody id="invRecentAlertsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-exams">
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Title</th><th>Mode</th><th>Duration</th><th>Status</th><th>Monitor</th></tr></thead>
+                <tbody id="invExamsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-live">
+            <div class="card" style="margin-bottom:14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <label style="margin:0;">Select Assigned Exam
+                <select id="invLiveExamSelect"></select>
+              </label>
+              <button type="button" class="button-secondary btn-sm" id="invRefreshLiveBtn">Refresh Candidates</button>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Candidate</th><th>Session Status</th><th>Trust</th><th>Live Link</th><th>Controls</th></tr></thead>
+                <tbody id="invLiveBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-violations">
+            <div class="card" style="margin-bottom:14px; display:flex; gap:10px; align-items:center;">
+              <select id="invViolFilter">
+                <option value="">All Review Statuses</option>
+                <option value="PENDING">Pending Review</option>
+                <option value="VERIFIED">Verified Violation</option>
+                <option value="DISMISSED">Dismissed / False Positive</option>
+              </select>
+              <button type="button" class="button-secondary btn-sm" id="invViolRefreshBtn">Filter</button>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Student</th><th>Event Type</th><th>Details</th><th>Review</th><th>Action</th></tr></thead>
+                <tbody id="invViolationsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-reports">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Proctoring Summary by Exam</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Exam</th><th>Total Alerts</th><th>Escalated</th><th>Terminated</th></tr></thead>
+                  <tbody id="invReportSummaryBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Escalated Incidents Log</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Student</th><th>Event</th><th>Invigilator Notes</th><th>Time</th></tr></thead>
+                  <tbody id="invEscalatedBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-profile">
+            <div class="card" style="max-width:480px;">
+              <h3 style="margin-top:0;">Change Account Password</h3>
+              <form id="invChangePwForm" style="display:grid; gap:10px;">
+                <label>Current Password <input type="password" name="current_password" required /></label>
+                <label>New Password (min 6 chars) <input type="password" name="new_password" minlength="6" required /></label>
+                <button type="submit" class="button">Update Password</button>
+              </form>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <aside class="portal-notif-drawer" id="portalNotifDrawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Notifications</h3>
+        <button type="button" class="button-secondary btn-sm" id="portalNotifClose">✕</button>
+      </div>
+      <button type="button" class="button-secondary btn-sm" id="portalNotifReadAll" style="margin-bottom:12px;">Mark All Read</button>
+      <div id="portalNotifList" style="overflow-y:auto; flex:1;"></div>
+    </aside>
+
+    <script src="../js/portal_shell.js"></script>
+    <script src="../js/invigilator_portal.js"></script>
+  </body>
+</html>

@@ -536,8 +536,8 @@
     }
   }
 
-  // Connect WebSocket to FastAPI Hub
-  function connectWebSocket() {
+  // Connect WebSocket to FastAPI Hub using authenticated student ticket
+  async function connectWebSocket() {
     if (isSessionTerminated) return;
     clearTimeout(reconnectTimer);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -552,8 +552,35 @@
 
     refreshIdentity();
 
+    const studentToken = localStorage.getItem("examguard_token") || localStorage.getItem("token") || "";
+    if (!studentToken) {
+      return; // Wait until student logs in / onboards and fires examguard:student-ready
+    }
+
+    const fallbackApi = "https://examguard-ai-317p.onrender.com/api";
+    const apiBase = (window.EXAMGUARD_API_BASE || localStorage.getItem("examguard_api_base") || "").trim().replace(/\/$/, "") ||
+      ((window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") ? "/api" : fallbackApi);
+
+    let authQuery = "";
+    try {
+      const ticketRes = await fetch(`${apiBase}/v1/invigilator/candidate-ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${studentToken}` },
+      });
+      if (ticketRes.ok) {
+        const ticketData = await ticketRes.json();
+        if (ticketData.ticket) {
+          authQuery = `&ticket=${encodeURIComponent(ticketData.ticket)}`;
+        }
+      }
+    } catch (_) {}
+
+    if (!authQuery) {
+      authQuery = `&token=${encodeURIComponent(studentToken)}`;
+    }
+
     const wsBase = resolveWsBaseUrl();
-    const wsUrl = `${wsBase}/ws/invigilator/${encodeURIComponent(examId)}?role=candidate&session_id=${encodeURIComponent(sessionId)}&candidate_id=${encodeURIComponent(candidateId)}&roll_no=${encodeURIComponent(rollNo)}&name=${encodeURIComponent(candidateName)}`;
+    const wsUrl = `${wsBase}/ws/invigilator/${encodeURIComponent(examId)}?role=candidate&session_id=${encodeURIComponent(sessionId)}&candidate_id=${encodeURIComponent(candidateId)}&roll_no=${encodeURIComponent(rollNo)}&name=${encodeURIComponent(candidateName)}${authQuery}`;
 
     try {
       const socket = new WebSocket(wsUrl);

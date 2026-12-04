@@ -580,7 +580,7 @@
     <!-- COCKPIT JAVASCRIPT LOGIC -->
     <script>
       (function () {
-        if (!sessionStorage.getItem("examguard_admin_session") && !localStorage.getItem("examguard_admin_token")) {
+        if (sessionStorage.getItem("examguard_admin_session") !== "true") {
           window.location.replace("login.html?tab=admin");
           return;
         }
@@ -937,11 +937,39 @@
           if (banner) banner.style.display = "none";
         });
 
-        // Connect WebSocket
-        function connectWs() {
+        // Connect WebSocket via short-lived single-use ticket (avoids exposing long-lived JWT in URLs)
+        async function connectWs() {
           const adminToken = localStorage.getItem("examguard_admin_token") || localStorage.getItem("examguard_token") || "";
-          const tokenParam = adminToken ? `&token=${encodeURIComponent(adminToken)}` : "";
-          const wsUrl = `${resolveWsBase()}/ws/invigilator/${encodeURIComponent(examId)}?role=invigilator${tokenParam}`;
+          if (!adminToken) {
+            window.location.replace("login.html?tab=admin");
+            return;
+          }
+
+          let ticketParam = "";
+          try {
+            const ticketRes = await fetch(`${resolveApiBase()}/v1/invigilator/ws-ticket?exam_id=${encodeURIComponent(examId)}`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${adminToken}` }
+            });
+            if (ticketRes.ok) {
+              const tData = await ticketRes.json();
+              if (tData.ticket) {
+                ticketParam = `&ticket=${encodeURIComponent(tData.ticket)}`;
+              }
+            }
+          } catch (err) {
+            console.warn("Could not obtain WS ticket:", err);
+          }
+
+          if (!ticketParam) {
+            wsStatusBadge.className = "cockpit-pill";
+            wsStatusBadge.style.color = "#f43f5e";
+            wsStatusText.textContent = "AUTH REQUIRED — RECONNECTING...";
+            setTimeout(connectWs, 3000);
+            return;
+          }
+
+          const wsUrl = `${resolveWsBase()}/ws/invigilator/${encodeURIComponent(examId)}?role=invigilator${ticketParam}`;
 
           try {
             ws = new WebSocket(wsUrl);

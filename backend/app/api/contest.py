@@ -13,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
-from app.core.security import require_admin, require_student
+from app.core.security import (
+    get_subject_institute_id,
+    require_admin,
+    require_student,
+    require_tenant_institute_id,
+)
 from app.db.models import (
     CodeDraft,
     CodeSubmission,
@@ -22,6 +27,7 @@ from app.db.models import (
     CodingTestCase,
     ExamLog,
     ExamSession,
+    InstituteSettings,
 )
 from app.db.session import get_db
 from app.schemas.coding import (
@@ -208,6 +214,7 @@ async def _latest_contest(
     db: AsyncSession,
     include_unpublished: bool = False,
     for_update: bool = False,
+    institute_id: int | None = None,
 ) -> CodingContest | None:
     stmt = (
         select(CodingContest)
@@ -217,13 +224,28 @@ async def _latest_contest(
         .order_by(CodingContest.id.desc())
         .limit(1)
     )
+    if institute_id is not None:
+        stmt = stmt.where(CodingContest.institute_id == institute_id)
     if not include_unpublished:
         stmt = stmt.where(CodingContest.is_published.is_(True))
     if for_update:
         stmt = stmt.with_for_update()
 
     result = await db.execute(stmt)
-    return result.scalars().first()
+    contest = result.scalars().first()
+    if contest is None and institute_id is not None and not include_unpublished:
+        # Fallback to global contest only if tenant hasn't published its own
+        fallback_stmt = (
+            select(CodingContest)
+            .options(
+                selectinload(CodingContest.problems).selectinload(CodingProblem.test_cases)
+            )
+            .where(CodingContest.institute_id.is_(None), CodingContest.is_published.is_(True))
+            .order_by(CodingContest.id.desc())
+            .limit(1)
+        )
+        contest = (await db.execute(fallback_stmt)).scalars().first()
+    return contest
 
 
 async def _session_for_subject(
@@ -369,17 +391,21 @@ def _final_result_out(submission: CodeSubmission) -> ContestFinalResultOut:
     )
 
 
-async def _ensure_admin_contest(db: AsyncSession) -> CodingContest:
-    contest = await _latest_contest(db, include_unpublished=True, for_update=True)
+async def _ensure_admin_contest(
+    db: AsyncSession,
+    institute_id: int | None = None,
+    user_id: int | None = None,
+) -> CodingContest:
+    contest = await _latest_contest(
+        db, include_unpublished=True, for_update=True, institute_id=institute_id
+    )
     if contest is not None:
         return contest
 
     now = _now_utc()
-    # Do not publish or activate a contest just because the admin saves a coding task.
-    # The contest schedule endpoints remain responsible for setting the exam window and
-    # publication state. This avoids a student-facing contest becoming visible as soon as
-    # an admin saves the coding question.
     contest = CodingContest(
+        institute_id=institute_id,
+        created_by_user_id=user_id,
         title=settings.DEFAULT_CONTEST_TITLE,
         start_time=now + timedelta(hours=1),
         end_time=now + timedelta(hours=2),
@@ -426,8 +452,10 @@ def _test_cases_from_payload(
 async def _save_admin_problem_set(
     payloads: list[CodingProblemSaveIn | CodingProblemUpdateIn],
     db: AsyncSession,
+    institute_id: int | None = None,
+    user_id: int | None = None,
 ) -> list[CodingProblem]:
-    contest = await _ensure_admin_contest(db)
+    contest = await _ensure_admin_contest(db, institute_id=institute_id, user_id=user_id)
     existing_result = await db.execute(
         select(CodingProblem)
         .options(selectinload(CodingProblem.test_cases))
@@ -592,6 +620,8 @@ async def _create_code_submission(
     ]
 
     submission = CodeSubmission(
+        institute_id=problem.contest.institute_id or get_subject_institute_id(subject),
+        session_id=session.id if session else None,
         student_id=student_id,
         contest_id=problem.contest_id,
         problem_id=problem.id,
@@ -651,7 +681,7 @@ async def contest_status(
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> ContestGateOut:
-    contest = await _latest_contest(db)
+    contest = await _latest_contest(db, institute_id=get_subject_institute_id(subject))
     now = _now_utc()
     contest_state, remaining_seconds = _contest_status(contest, now)
 
@@ -704,9 +734,10 @@ async def contest_status(
 @router.get("/schedule", response_model=ContestScheduleOut)
 async def get_contest_schedule(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> ContestScheduleOut:
-    contest = await _latest_contest(db, include_unpublished=True)
+    tenant_id = require_tenant_institute_id(admin)
+    contest = await _latest_contest(db, include_unpublished=True, institute_id=tenant_id)
     if contest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -731,11 +762,16 @@ async def get_contest_schedule(
 async def update_contest_schedule(
     payload: ContestScheduleIn,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> ContestScheduleOut:
-    contest = await _latest_contest(db, include_unpublished=True, for_update=True)
+    tenant_id = require_tenant_institute_id(admin)
+    contest = await _latest_contest(
+        db, include_unpublished=True, for_update=True, institute_id=tenant_id
+    )
     if contest is None:
         contest = CodingContest(
+            institute_id=tenant_id,
+            created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
             title=payload.title or settings.DEFAULT_CONTEST_TITLE,
             start_time=_as_aware_utc(payload.start_time),
             end_time=_as_aware_utc(payload.end_time),
@@ -769,9 +805,10 @@ async def update_contest_schedule(
 @router.get("/problem-admin", response_model=CodingProblemAdminOut)
 async def get_admin_coding_problem(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> CodingProblemAdminOut:
-    contest = await _latest_contest(db, include_unpublished=True)
+    tenant_id = require_tenant_institute_id(admin)
+    contest = await _latest_contest(db, include_unpublished=True, institute_id=tenant_id)
     if contest is None or not contest.problems:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -785,9 +822,10 @@ async def get_admin_coding_problem(
 @router.get("/problems-admin", response_model=list[CodingProblemAdminOut])
 async def get_admin_coding_problems(
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> list[CodingProblemAdminOut]:
-    contest = await _latest_contest(db, include_unpublished=True)
+    tenant_id = require_tenant_institute_id(admin)
+    contest = await _latest_contest(db, include_unpublished=True, institute_id=tenant_id)
     if contest is None or not contest.problems:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -804,9 +842,13 @@ async def get_admin_coding_problems(
 async def update_admin_coding_problem(
     payload: CodingProblemUpdateIn,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> CodingProblemAdminOut:
-    problems = await _save_admin_problem_set([payload], db)
+    tenant_id = require_tenant_institute_id(admin)
+    user_id = int(admin["user_id"]) if admin.get("user_id") else None
+    problems = await _save_admin_problem_set(
+        [payload], db, institute_id=tenant_id, user_id=user_id
+    )
     return _problem_admin_out(problems[0])
 
 
@@ -814,9 +856,13 @@ async def update_admin_coding_problem(
 async def update_admin_coding_problems(
     payload: CodingProblemsUpdateIn,
     db: AsyncSession = Depends(get_db),
-    _admin: dict[str, object] = Depends(require_admin),
+    admin: dict[str, object] = Depends(require_admin),
 ) -> list[CodingProblemAdminOut]:
-    problems = await _save_admin_problem_set(payload.problems, db)
+    tenant_id = require_tenant_institute_id(admin)
+    user_id = int(admin["user_id"]) if admin.get("user_id") else None
+    problems = await _save_admin_problem_set(
+        payload.problems, db, institute_id=tenant_id, user_id=user_id
+    )
     return [_problem_admin_out(problem) for problem in problems]
 
 

@@ -76,6 +76,15 @@ class QuestionAdminOut(BaseModel):
     option_c: str
     option_d: str
     correct_option: str
+    exam_id: int | None = None
+    subject_name: str | None = None
+    topic: str | None = None
+    difficulty: str = "Medium"
+    marks: float = 1.0
+    negative_marks: float = 0.0
+    explanation: str | None = None
+    source: str = "MANUAL"
+    review_status: str = "APPROVED"
 
 
 class AnswerSubmit(BaseModel):

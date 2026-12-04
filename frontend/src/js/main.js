@@ -350,16 +350,20 @@ async function handleAdminLogin(event) {
 
   const username = usernameInput.value.trim();
   const password = passwordInput.value;
+  const mfaInput = form.querySelector('[name="mfa_code"]');
+  const mfaCode = mfaInput ? mfaInput.value.trim() : "";
 
   if (!username || !password) {
     setStatus("Please enter both username/email and password.", "warning");
     return;
   }
 
-  showBusy("Signing in to dashboard…");
+  showBusy("Signing in to portal…");
 
   try {
-    const data = await postJson("/auth/admin-login", { username, password });
+    const payload = { username, password };
+    if (mfaCode) payload.mfa_code = mfaCode;
+    const data = await postJson("/auth/admin-login", payload);
     saveToken(data.access_token);
     sessionStorage.setItem('examguard_admin_session', 'true');
     localStorage.setItem('user_role', data.role || 'admin');
@@ -368,23 +372,43 @@ async function handleAdminLogin(event) {
     localStorage.setItem('examguard_is_super_admin', data.is_super_admin ? 'true' : 'false');
     if (data.institute_name) {
       localStorage.setItem('examguard_institute_name', data.institute_name);
-      setStatus(`✅ Logged in as ${data.institute_name} – loading dashboard…`, "success");
+      setStatus(`✅ Logged in (${data.role}) – opening portal…`, "success");
     } else {
       localStorage.removeItem('examguard_institute_name');
-      setStatus("✅ Super Admin login successful – loading dashboard…", "success");
+      setStatus("✅ Login successful – opening portal…", "success");
     }
 
-    if (window.location.pathname.includes("admin.html")) {
+    const targetUrl =
+      data.redirect_url ||
+      (data.is_super_admin || data.role === "admin"
+        ? "super-admin.html"
+        : data.role === "teacher"
+          ? "teacher.html"
+          : data.role === "invigilator"
+            ? "invigilator.html"
+            : data.role === "parent"
+              ? "parent.html"
+              : data.role === "student"
+                ? "student-dashboard.html"
+                : "admin.html");
+
+    if (window.location.pathname.includes("admin.html") && targetUrl === "admin.html") {
       const loginCard = qs("#adminLoginCard");
       const content = qs("#adminDashboardContent");
       if (loginCard) loginCard.style.display = "none";
       if (content) content.style.display = "block";
       await initializeAdminDashboard();
     } else {
-      window.location.href = "admin.html";
+      window.location.href = targetUrl;
     }
   } catch (error) {
-    setStatus(error.message || "Invalid admin credentials.", "warning");
+    if (String(error.message || "").includes("MFA_REQUIRED")) {
+      const mfaWrap = document.getElementById("mfaInputWrap");
+      if (mfaWrap) mfaWrap.style.display = "block";
+      setStatus("MFA enabled: please enter your 6-digit authenticator code and click Sign In again.", "warning");
+      return;
+    }
+    setStatus(error.message || "Invalid credentials.", "warning");
   }
 }
 

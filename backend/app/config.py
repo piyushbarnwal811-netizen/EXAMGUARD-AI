@@ -9,9 +9,12 @@ PROJECT_DIR = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
     APP_NAME: str = "ExamGuard Pro"
+    ENVIRONMENT: str = "development"
     SECRET_KEY: str = "change-this-secret-key"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
+    LOGIN_RATE_LIMIT_PER_MINUTE: int = 30
+    WS_TICKET_TTL_SECONDS: int = 60
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./examguard_prod.db"
     DB_ECHO: bool = False
@@ -45,12 +48,17 @@ class Settings(BaseSettings):
     PISTON_RUN_TIMEOUT_MS: int = 3_000
     PISTON_MAX_CONCURRENT_EXECUTIONS: int = 20
     LOCAL_CODE_EXECUTION_FALLBACK: bool = True
+    MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
     AUTO_SUBMIT_GRACE_SECONDS: int = 60
     DEFAULT_CONTEST_TITLE: str = "ExamGuard Pro Coding Contest"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-flash-latest"
     GEMINI_TIMEOUT_SECONDS: int = 90
     GEMINI_REMOTE_ENABLED: bool = True
+
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
 
     @field_validator("SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM", mode="before")
     @classmethod

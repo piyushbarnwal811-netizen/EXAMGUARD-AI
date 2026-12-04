@@ -3,6 +3,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_DB_PATH = BACKEND_DIR / "test_remediation.db"
 
@@ -59,6 +61,11 @@ async def setup_test_db():
         await db.commit()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _init_audit_module_db():
+    asyncio.run(setup_test_db())
+
+
 def test_bug_006_role_based_access_control():
     """Verify BUG-006: Unauthorized users and students are strictly blocked from admin reports & interventions."""
     client = TestClient(app)
@@ -90,8 +97,8 @@ def test_bug_006_role_based_access_control():
     )
     assert res.status_code == 403, f"Expected 403 for student role, got {res.status_code}"
 
-    # 5. Admin token allowed to access intervention
-    admin_token = create_access_token({"sub": "admin", "role": "admin"})
+    # 5. Super Admin token allowed to access intervention
+    admin_token = create_access_token({"sub": "admin", "role": "admin", "is_super_admin": True})
     res = client.post(
         "/api/v1/invigilator/test-exam/intervene",
         headers={"Authorization": f"Bearer {admin_token}"},

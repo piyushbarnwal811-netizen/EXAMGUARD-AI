@@ -31,6 +31,9 @@ async def _reset_database() -> None:
 
 @pytest.fixture()
 def client() -> TestClient:
+    from app.core.security import _RATE_BUCKETS
+
+    _RATE_BUCKETS.clear()
     asyncio.run(_reset_database())
     with TestClient(app) as test_client:
         yield test_client

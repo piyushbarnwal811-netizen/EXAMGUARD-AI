@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Super Admin Platform Portal | ExamGuard AI</title>
+    <link rel="stylesheet" href="../css/style.css" />
+  </head>
+  <body>
+    <div id="portalToastContainer" class="toast-container" aria-live="polite"></div>
+
+    <div class="portal-shell">
+      <aside class="portal-sidebar" id="portalSidebar">
+        <div class="portal-brand-box">
+          <div class="brand" style="font-size:1.15rem;">ExamGuard AI</div>
+          <div class="portal-role-badge">Platform Owner · Super Admin</div>
+        </div>
+        <nav class="portal-nav-list" aria-label="Super Admin navigation">
+          <button type="button" class="portal-nav-item active" data-section-target="overview">📊 Dashboard Overview</button>
+          <button type="button" class="portal-nav-item" data-section-target="institutes">🏛️ Institutes Management</button>
+          <button type="button" class="portal-nav-item" data-section-target="plans">💳 Subscription Plans</button>
+          <button type="button" class="portal-nav-item" data-section-target="billing">🧾 Billing &amp; Invoices</button>
+          <button type="button" class="portal-nav-item" data-section-target="users">👥 Platform Users</button>
+          <button type="button" class="portal-nav-item" data-section-target="announcements">📢 Announcements</button>
+          <button type="button" class="portal-nav-item" data-section-target="support">🎫 Support Tickets</button>
+          <button type="button" class="portal-nav-item" data-section-target="security">🛡️ Security &amp; Audit Logs</button>
+          <button type="button" class="portal-nav-item" data-section-target="settings">⚙️ Platform Settings</button>
+        </nav>
+        <div style="padding-top:12px; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:8px;">
+          <a href="admin-live.html" class="button button-secondary btn-sm" style="text-align:center;">📡 Live Cockpit</a>
+          <button type="button" class="button-danger btn-sm" data-portal-logout>Logout</button>
+        </div>
+      </aside>
+
+      <div class="portal-main">
+        <header class="portal-topbar">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <button type="button" class="button-secondary btn-sm portal-mobile-toggle" id="portalMobileToggle">☰ Menu</button>
+            <div>
+              <h2 style="margin:0; font-size:1.1rem;">Super Admin Control Center</h2>
+              <span class="muted" id="superAdminIdentity" style="font-size:0.8rem;">Loading identity...</span>
+            </div>
+          </div>
+          <div class="portal-topbar-actions">
+            <button type="button" class="button-secondary btn-sm" id="portalNotifBell">🔔 Alerts <span id="portalNotifBadge" class="portal-badge ok" style="display:none;">0</span></button>
+            <button type="button" class="button btn-sm" id="btnNewInstituteModal">+ Register Institute</button>
+          </div>
+        </header>
+
+        <main class="portal-content">
+          <!-- OVERVIEW -->
+          <section class="portal-section active" id="sec-overview">
+            <div class="portal-kpi-grid" id="saKpiGrid">
+              <div class="stat-card"><div class="stat-title">Loading KPIs...</div></div>
+            </div>
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 20px;">
+              <div class="card">
+                <h3 style="margin-top:0;">Monthly Institute Growth</h3>
+                <div id="saChartInstitutes"></div>
+              </div>
+              <div class="card">
+                <h3 style="margin-top:0;">Monthly Revenue (INR)</h3>
+                <div id="saChartRevenue"></div>
+              </div>
+              <div class="card">
+                <h3 style="margin-top:0;">Subscription Plan Mix</h3>
+                <div id="saChartPlans"></div>
+              </div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Institute-Wise Quota &amp; Usage</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead>
+                    <tr><th>Institute</th><th>Code</th><th>Status</th><th>Students / Max</th><th>Exams / Max</th><th>Attempts</th></tr>
+                  </thead>
+                  <tbody id="saUsageTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- INSTITUTES -->
+          <section class="portal-section" id="sec-institutes">
+            <div class="card" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="saInstSearch" placeholder="Search institute name, code, email..." style="min-width:240px;" />
+                <select id="saInstStatusFilter">
+                  <option value="">All Statuses</option>
+                  <option value="ACTIVE">Active</option>
+                  <option value="SUSPENDED">Suspended</option>
+                  <option value="DEACTIVATED">Deactivated</option>
+                </select>
+                <button type="button" class="button-secondary btn-sm" id="saInstFilterBtn">Filter</button>
+              </div>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead>
+                  <tr><th>Institute</th><th>Contact / Email</th><th>Plan &amp; Status</th><th>Usage</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="saInstitutesTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- SUBSCRIPTION PLANS -->
+          <section class="portal-section" id="sec-plans">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Create / Update Subscription Plan</h3>
+              <form id="saPlanForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
+                <input type="hidden" name="plan_id" id="saPlanId" />
+                <label>Plan Name <input name="name" required placeholder="e.g. Growth Coaching" /></label>
+                <label>Plan Code <input name="code" required placeholder="e.g. GROWTH" /></label>
+                <label>Monthly (₹) <input name="price_monthly" type="number" min="0" value="2999" required /></label>
+                <label>Quarterly (₹) <input name="price_quarterly" type="number" min="0" value="7999" required /></label>
+                <label>Annual (₹) <input name="price_annual" type="number" min="0" value="29990" required /></label>
+                <label>Max Students <input name="max_students" type="number" min="1" value="500" required /></label>
+                <label>Max Teachers <input name="max_teachers" type="number" min="1" value="25" required /></label>
+                <label>Max Exams <input name="max_exams" type="number" min="1" value="100" required /></label>
+                <div style="display:flex; align-items:flex-end; gap:8px;">
+                  <button type="submit" class="button">Save Plan</button>
+                  <button type="button" class="button-secondary" id="saPlanResetBtn">Reset</button>
+                </div>
+              </form>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead>
+                  <tr><th>Plan</th><th>Code</th><th>Monthly / Qtr / Annual (INR)</th><th>Limits (Stu / Tch / Exm)</th><th>Action</th></tr>
+                </thead>
+                <tbody id="saPlansTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- BILLING & INVOICES -->
+          <section class="portal-section" id="sec-billing">
+            <div class="card" id="saRazorpayBanner" style="margin-bottom:18px;"></div>
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap:18px;">
+              <div class="card">
+                <h3 style="margin-top:0;">Payment Transactions</h3>
+                <div class="portal-table-wrap">
+                  <table class="portal-table">
+                    <thead><tr><th>Institute</th><th>Amount</th><th>Gateway</th><th>Status</th><th>Date</th></tr></thead>
+                    <tbody id="saTxTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="card">
+                <h3 style="margin-top:0;">Generated Invoices</h3>
+                <div class="portal-table-wrap">
+                  <table class="portal-table">
+                    <thead><tr><th>Invoice #</th><th>Institute</th><th>Amount</th><th>Status</th></tr></thead>
+                    <tbody id="saInvoicesTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- USERS -->
+          <section class="portal-section" id="sec-users">
+            <div class="card" style="margin-bottom:14px; display:flex; gap:10px; align-items:center;">
+              <select id="saUserRoleFilter">
+                <option value="">All Roles</option>
+                <option value="INSTITUTE_ADMIN">Institute Admin</option>
+                <option value="TEACHER">Teacher</option>
+                <option value="INVIGILATOR">Invigilator</option>
+                <option value="PARENT">Parent</option>
+              </select>
+              <button type="button" class="button-secondary btn-sm" id="saLoadUsersBtn">Refresh</button>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Institute</th><th>MFA</th><th>Status</th></tr></thead>
+                <tbody id="saUsersTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- ANNOUNCEMENTS -->
+          <section class="portal-section" id="sec-announcements">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Broadcast Global Announcement</h3>
+              <form id="saAnnouncementForm" class="grid" style="gap:12px;">
+                <label>Title <input name="title" required placeholder="Scheduled Maintenance / Feature Update" /></label>
+                <label>Target Audience
+                  <select name="target_role">
+                    <option value="ALL">All Platform Users</option>
+                    <option value="INSTITUTE_ADMIN">Institute Admins</option>
+                    <option value="TEACHER">Teachers</option>
+                    <option value="STUDENT">Students</option>
+                    <option value="INVIGILATOR">Invigilators</option>
+                  </select>
+                </label>
+                <label>Message <textarea name="message" rows="3" required></textarea></label>
+                <button type="submit" class="button" style="width:max-content;">Publish Announcement</button>
+              </form>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Published Announcements</h3>
+              <div id="saAnnouncementsList"></div>
+            </div>
+          </section>
+
+          <!-- SUPPORT TICKETS -->
+          <section class="portal-section" id="sec-support">
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead><tr><th>Institute</th><th>Subject &amp; Category</th><th>Priority</th><th>Status</th><th>Resolve</th></tr></thead>
+                <tbody id="saTicketsTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- SECURITY & AUDIT -->
+          <section class="portal-section" id="sec-security">
+            <div class="portal-kpi-grid" id="saHealthGrid"></div>
+            <div class="card">
+              <h3 style="margin-top:0;">Recent Platform Audit Logs</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Resource</th><th>IP</th></tr></thead>
+                  <tbody id="saAuditTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- SETTINGS & MFA -->
+          <section class="portal-section" id="sec-settings">
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap:18px;">
+              <div class="card">
+                <h3 style="margin-top:0;">Platform &amp; Maintenance Configuration</h3>
+                <form id="saSettingsForm" style="display:flex; flex-direction:column; gap:12px;">
+                  <label>Platform Name <input name="platform_name" id="saPlatformName" /></label>
+                  <label>Support Email <input name="support_email" id="saSupportEmail" type="email" /></label>
+                  <label style="display:flex; align-items:center; gap:8px;">
+                    <input type="checkbox" name="maintenance_mode" id="saMaintenanceMode" style="width:auto;" />
+                    Enable Maintenance Mode (blocks non-Super Admin logins)
+                  </label>
+                  <label>Maintenance Banner Message <textarea name="maintenance_message" id="saMaintenanceMsg" rows="2"></textarea></label>
+                  <button type="submit" class="button">Save Platform Settings</button>
+                </form>
+              </div>
+              <div class="card">
+                <h3 style="margin-top:0;">Super Admin Security &amp; Optional TOTP MFA</h3>
+                <p class="muted" style="font-size:0.86rem;">Enable 6-digit authenticator verification for your Super Admin account.</p>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+                  <button type="button" class="button-secondary btn-sm" id="saSetupMfaBtn">Generate MFA Secret</button>
+                  <button type="button" class="button-danger btn-sm" id="saDisableMfaBtn">Disable MFA</button>
+                </div>
+                <div id="saMfaSetupBox" style="display:none; padding:12px; border:1px solid var(--line); border-radius:8px; margin-bottom:12px;">
+                  <div><strong>Secret Key:</strong> <code id="saMfaSecretText"></code></div>
+                  <div class="muted" style="font-size:0.78rem; margin-top:6px;" id="saMfaUriText"></div>
+                  <form id="saEnableMfaForm" style="display:flex; gap:8px; margin-top:10px;">
+                    <input type="text" name="code" placeholder="Enter 6-digit code" maxlength="6" required />
+                    <button type="submit" class="button btn-sm">Verify &amp; Enable</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Modal: Register / Edit Institute / Assign Subscription -->
+    <div class="portal-modal-backdrop" id="saInstituteModal">
+      <div class="portal-modal">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h3 style="margin:0;" id="saInstModalTitle">Register Coaching Institute</h3>
+          <button type="button" class="button-secondary btn-sm" id="saCloseInstModal">Close</button>
+        </div>
+        <form id="saInstituteForm" style="display:grid; gap:10px;">
+          <input type="hidden" name="institute_id" id="saModalInstId" />
+          <label>Institute Name <input name="name" required /></label>
+          <label id="saInstUsernameWrap">Login Username <input name="username" required /></label>
+          <label id="saInstPasswordWrap">Initial Password <input name="password" type="password" required /></label>
+          <label>Contact Person <input name="contact_person" /></label>
+          <label>Email <input name="email" type="email" /></label>
+          <label>Phone <input name="phone" /></label>
+          <label>Address <input name="address" /></label>
+          <label>Website <input name="website" placeholder="https://..." /></label>
+          <button type="submit" class="button">Save Institute</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="portal-modal-backdrop" id="saAssignSubModal">
+      <div class="portal-modal">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h3 style="margin:0;">Manage Institute Subscription</h3>
+          <button type="button" class="button-secondary btn-sm" id="saCloseSubModal">Close</button>
+        </div>
+        <form id="saAssignSubForm" style="display:grid; gap:10px;">
+          <input type="hidden" name="institute_id" id="saSubInstId" />
+          <label>Plan <select name="plan_id" id="saSubPlanSelect" required></select></label>
+          <label>Billing Cycle
+            <select name="billing_cycle">
+              <option value="MONTHLY">Monthly</option>
+              <option value="QUARTERLY">Quarterly</option>
+              <option value="ANNUAL">Annual</option>
+              <option value="TRIAL">14-Day Trial</option>
+            </select>
+          </label>
+          <label>Status
+            <select name="status">
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="TRIAL">TRIAL</option>
+              <option value="PAST_DUE">PAST_DUE</option>
+              <option value="EXPIRED">EXPIRED</option>
+            </select>
+          </label>
+          <label>Amount Collected (₹, 0 = plan price) <input name="amount_paid_inr" type="number" min="0" value="0" /></label>
+          <label>Notes <input name="notes" placeholder="Bank transfer / manual invoice note" /></label>
+          <button type="submit" class="button">Apply Subscription &amp; Issue Invoice</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Notification Drawer -->
+    <aside class="portal-notif-drawer" id="portalNotifDrawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Platform Notifications</h3>
+        <button type="button" class="button-secondary btn-sm" id="portalNotifClose">✕</button>
+      </div>
+      <button type="button" class="button-secondary btn-sm" id="portalNotifReadAll" style="margin-bottom:12px;">Mark All Read</button>
+      <div id="portalNotifList" style="overflow-y:auto; flex:1;"></div>
+    </aside>
+
+    <script src="../js/portal_shell.js"></script>
+    <script src="../js/super_admin.js"></script>
+  </body>
+</html>

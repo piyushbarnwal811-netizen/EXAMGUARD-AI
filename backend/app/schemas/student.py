@@ -66,6 +66,7 @@ class AdminLogin(BaseModel):
     username: str | None = None
     email: str | None = None
     password: str
+    mfa_code: str | None = None
 
     @property
     def identifier(self) -> str:
@@ -81,6 +82,10 @@ class TokenResponse(BaseModel):
     roll_no: str | None = None
     institute_name: str | None = None
     is_super_admin: bool | None = None
+    user_id: int | None = None
+    institute_id: int | None = None
+    full_name: str | None = None
+    redirect_url: str | None = None
 
 
 class InstituteCreate(BaseModel):

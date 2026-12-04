@@ -1,22 +1,114 @@
-from datetime import datetime, timezone
+import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
+import secrets
+import struct
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.geofence import get_client_ip
-from app.core.security import create_access_token, verify_secret
-from app.db.models import ExamSession, Institute, Student
+from app.core.security import (
+    check_rate_limit,
+    create_access_token,
+    get_current_subject,
+    hash_secret,
+    is_super_admin_subject,
+    require_student,
+    verify_secret,
+)
+from app.db.models import (
+    Exam,
+    ExamSession,
+    Institute,
+    InstituteMembership,
+    InstituteSettings,
+    ParentStudentLink,
+    PasswordResetToken,
+    PlatformSettings,
+    Student,
+    User,
+)
 from app.db.session import get_db
 from app.schemas.student import AdminLogin, InviteTokenVerify, StudentLogin, TokenResponse
+from app.services.audit_service import record_audit_log
+from app.services.email_service import (
+    EmailConfigurationError,
+    EmailDeliveryError,
+    send_email,
+)
 from app.services.invite_service import hash_invite_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
+
+ROLE_TOKEN_MAP = {
+    "INSTITUTE_ADMIN": "coaching_admin",
+    "TEACHER": "teacher",
+    "INVIGILATOR": "invigilator",
+    "STUDENT": "student",
+    "PARENT": "parent",
+}
+
+
+def _redirect_for_role(role: str, is_super_admin: bool = False) -> str:
+    if is_super_admin or role == "admin":
+        return "super-admin.html"
+    if role in {"coaching_admin", "institute_admin"}:
+        return "admin.html"
+    if role == "teacher":
+        return "teacher.html"
+    if role == "invigilator":
+        return "invigilator.html"
+    if role == "parent":
+        return "parent.html"
+    if role == "student":
+        return "student-dashboard.html"
+    return "login.html"
+
+
+def _verify_totp(secret_b32: str, code: str | None) -> bool:
+    if not secret_b32 or not code:
+        return False
+    cleaned = code.strip().replace(" ", "")
+    if not cleaned.isdigit() or len(cleaned) != 6:
+        return False
+    try:
+        padded = secret_b32.strip().upper()
+        missing = len(padded) % 8
+        if missing:
+            padded += "=" * (8 - missing)
+        key = base64.b32decode(padded, casefold=True)
+    except Exception:
+        return False
+    now_step = int(time.time() // 30)
+    for offset in (-1, 0, 1):
+        msg = struct.pack(">Q", now_step + offset)
+        digest = hmac.new(key, msg, hashlib.sha1).digest()
+        pos = digest[-1] & 0x0F
+        truncated = struct.unpack(">I", digest[pos : pos + 4])[0] & 0x7FFFFFFF
+        otp = f"{truncated % 1_000_000:06d}"
+        if hmac.compare_digest(otp, cleaned):
+            return True
+    return False
+
+
+async def _check_maintenance_mode(db: AsyncSession, *, is_super: bool) -> None:
+    if is_super:
+        return
+    pset = (await db.execute(select(PlatformSettings).where(PlatformSettings.id == 1))).scalar_one_or_none()
+    if pset and pset.maintenance_mode:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=pset.maintenance_message or "Platform is currently in maintenance mode. Please try again later.",
+        )
 
 
 def _as_aware_utc(value: datetime) -> datetime:
@@ -30,6 +122,9 @@ async def _verify_student_pin(
     request: Request,
     db: AsyncSession,
 ) -> TokenResponse:
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"student-login:{client_ip}", settings.LOGIN_RATE_LIMIT_PER_MINUTE)
+
     result = await db.execute(
         select(Student)
         .where(Student.roll_no == payload.roll_no)
@@ -41,6 +136,12 @@ async def _verify_student_pin(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid roll number or PIN.",
+        )
+
+    if student.status != "ACTIVE" or student.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student account is inactive.",
         )
 
     if student.is_pin_used:
@@ -55,9 +156,9 @@ async def _verify_student_pin(
             detail="Invalid roll number or PIN.",
         )
 
-    client_ip = get_client_ip(request)
     student.is_pin_used = True
     session = ExamSession(
+        institute_id=student.institute_id,
         student_id=student.id,
         ip_address=client_ip,
         location=None,
@@ -72,7 +173,9 @@ async def _verify_student_pin(
             "sub": student.roll_no,
             "role": "student",
             "student_id": student.id,
+            "institute_id": student.institute_id,
             "roll_no": student.roll_no,
+            "candidate_name": student.name,
             "session_id": session.id,
         }
     )
@@ -82,6 +185,9 @@ async def _verify_student_pin(
         student_id=student.id,
         session_id=session.id,
         roll_no=student.roll_no,
+        institute_id=student.institute_id,
+        full_name=student.name,
+        redirect_url="student-dashboard.html",
     )
 
 
@@ -105,8 +211,12 @@ def _verify_admin_password(plain_password: str, stored_password: str) -> bool:
 @router.post("/admin-login", response_model=TokenResponse)
 async def admin_login(
     payload: AdminLogin,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"admin-login:{client_ip}", settings.LOGIN_RATE_LIMIT_PER_MINUTE)
+
     login_id = payload.identifier.strip().lower()
     if not login_id:
         raise HTTPException(
@@ -122,17 +232,56 @@ async def admin_login(
         login_id in master_identifiers
         and _verify_admin_password(payload.password, settings.ADMIN_PASSWORD)
     ):
+        super_inst = (
+            await db.execute(
+                select(Institute).where(func.lower(Institute.code) == "super-admin").limit(1)
+            )
+        ).scalar_one_or_none()
+        super_user = (
+            await db.execute(
+                select(User).where(func.lower(User.email) == "piyushbarnwal811@gmail.com").limit(1)
+            )
+        ).scalar_one_or_none()
+        if super_user and super_user.mfa_enabled and super_user.mfa_secret:
+            if not payload.mfa_code:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA_REQUIRED",
+                )
+            if not _verify_totp(super_user.mfa_secret, payload.mfa_code):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid MFA verification code.",
+                )
         token = create_access_token({
             "sub": "piyushbarnwal811@gmail.com",
+            "user_id": super_user.id if super_user else None,
             "role": "admin",
             "is_super_admin": True,
+            "institute_id": super_inst.id if super_inst else None,
             "institute_name": "Master Administration",
+            "allowed_exams": ["*"],
         })
+        await record_audit_log(
+            db,
+            action="ADMIN_LOGIN_SUCCESS",
+            resource_type="auth",
+            actor_user_id=super_user.id if super_user else None,
+            actor_identifier="piyushbarnwal811@gmail.com",
+            actor_role="SUPER_ADMIN",
+            institute_id=super_inst.id if super_inst else None,
+            ip_address=client_ip,
+            commit=True,
+        )
         return TokenResponse(
             access_token=token,
             role="admin",
             is_super_admin=True,
+            user_id=super_user.id if super_user else None,
+            institute_id=super_inst.id if super_inst else None,
             institute_name="Master Administration",
+            full_name=super_user.full_name if super_user else "Super Administrator",
+            redirect_url="super-admin.html",
         )
 
     # 2. Check Institute / Coaching Admin credentials from Database
@@ -147,33 +296,205 @@ async def admin_login(
     institute = result.scalar_one_or_none()
 
     if institute:
-        if not institute.is_active:
+        is_super = (
+            institute.code == "SUPER-ADMIN"
+            or (institute.email and institute.email.lower() == "piyushbarnwal811@gmail.com")
+            or institute.username.lower() == "piyushbarnwal811@gmail.com"
+        )
+        await _check_maintenance_mode(db, is_super=is_super)
+        if not institute.is_active or institute.status in {"SUSPENDED", "ARCHIVED"} or institute.deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Aapka coaching account inactive kar diya gaya hai. Kripya master admin se contact karein.",
             )
         if verify_secret(payload.password, institute.password_hash):
-            is_super = (
-                institute.code == "SUPER-ADMIN"
-                or (institute.email and institute.email.lower() == "piyushbarnwal811@gmail.com")
-                or institute.username.lower() == "piyushbarnwal811@gmail.com"
-            )
+            linked_user = (
+                await db.execute(
+                    select(User)
+                    .join(InstituteMembership, InstituteMembership.user_id == User.id)
+                    .where(
+                        InstituteMembership.institute_id == institute.id,
+                        InstituteMembership.role == "INSTITUTE_ADMIN",
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if linked_user and linked_user.mfa_enabled and linked_user.mfa_secret:
+                if not payload.mfa_code:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="MFA_REQUIRED",
+                    )
+                if not _verify_totp(linked_user.mfa_secret, payload.mfa_code):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Invalid MFA verification code.",
+                    )
             role = "admin" if is_super else "coaching_admin"
             token = create_access_token({
                 "sub": institute.username,
+                "user_id": linked_user.id if linked_user else None,
                 "role": role,
                 "is_super_admin": is_super,
                 "institute_id": institute.id,
                 "institute_name": "Master Administration" if is_super else institute.name,
-                "allowed_exams": ["*"] if is_super else [institute.name],
+                "allowed_exams": ["*"] if is_super else ["ALL", institute.name],
             })
+            await record_audit_log(
+                db,
+                action="INSTITUTE_LOGIN_SUCCESS",
+                resource_type="institute",
+                resource_id=institute.id,
+                actor_user_id=linked_user.id if linked_user else None,
+                actor_identifier=institute.username,
+                actor_role=role,
+                institute_id=institute.id,
+                ip_address=client_ip,
+                commit=True,
+            )
             return TokenResponse(
                 access_token=token,
                 role=role,
                 is_super_admin=is_super,
+                user_id=linked_user.id if linked_user else None,
+                institute_id=institute.id,
                 institute_name="Master Administration" if is_super else institute.name,
+                full_name=institute.contact_person or institute.name,
+                redirect_url=_redirect_for_role(role, is_super),
             )
 
+    # 3. Check Multi-User Staff Account (Teacher / Invigilator / Institute Admin / Parent)
+    user_res = await db.execute(
+        select(User).where(
+            or_(
+                func.lower(User.email) == login_id,
+                func.lower(User.username) == login_id,
+            )
+        )
+    )
+    user = user_res.scalar_one_or_none()
+    if user:
+        now_utc = datetime.now(timezone.utc)
+        if user.locked_until and _as_aware_utc(user.locked_until) > now_utc:
+            raise HTTPException(
+                status_code=status.HTTP_423_LOCKED,
+                detail="Account temporarily locked due to repeated failed login attempts. Try again later.",
+            )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account is inactive.",
+            )
+        if not verify_secret(payload.password, user.password_hash):
+            user.failed_login_attempts = int(user.failed_login_attempts or 0) + 1
+            if user.failed_login_attempts >= 5:
+                user.locked_until = now_utc + timedelta(minutes=15)
+            await record_audit_log(
+                db,
+                action="LOGIN_FAILED",
+                resource_type="user",
+                resource_id=user.id,
+                actor_user_id=user.id,
+                actor_identifier=user.email,
+                actor_role=user.global_role,
+                ip_address=client_ip,
+                commit=True,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid admin credentials. Username ya password galat hai.",
+            )
+
+        if user.mfa_enabled and user.mfa_secret:
+            if not payload.mfa_code:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA_REQUIRED",
+                )
+            if not _verify_totp(user.mfa_secret, payload.mfa_code):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid MFA verification code.",
+                )
+
+        mem_res = await db.execute(
+            select(InstituteMembership, Institute)
+            .join(Institute, Institute.id == InstituteMembership.institute_id)
+            .where(
+                InstituteMembership.user_id == user.id,
+                InstituteMembership.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        pair = mem_res.first()
+        if pair:
+            membership, inst = pair
+            is_super = user.global_role == "SUPER_ADMIN"
+            await _check_maintenance_mode(db, is_super=is_super)
+            if not inst.is_active or inst.status in {"SUSPENDED", "ARCHIVED"} or inst.deleted_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Institute account is suspended or inactive.",
+                )
+            if membership.role == "PARENT":
+                inst_settings = (
+                    await db.execute(
+                        select(InstituteSettings).where(InstituteSettings.institute_id == inst.id)
+                    )
+                ).scalar_one_or_none()
+                if not inst_settings or not inst_settings.enable_parent_portal:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Parent Portal is disabled for this institute.",
+                    )
+
+            jwt_role = ROLE_TOKEN_MAP.get(membership.role, "coaching_admin")
+            if is_super:
+                jwt_role = "admin"
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            user.last_login_at = now_utc
+            token = create_access_token({
+                "sub": user.email,
+                "user_id": user.id,
+                "role": jwt_role,
+                "is_super_admin": is_super,
+                "institute_id": inst.id,
+                "institute_name": "Master Administration" if is_super else inst.name,
+                "allowed_exams": ["*"] if is_super else ["ALL", inst.name],
+            })
+            await record_audit_log(
+                db,
+                action="STAFF_LOGIN_SUCCESS",
+                resource_type="user",
+                resource_id=user.id,
+                actor_user_id=user.id,
+                actor_identifier=user.email,
+                actor_role=membership.role,
+                institute_id=inst.id,
+                ip_address=client_ip,
+                commit=True,
+            )
+            return TokenResponse(
+                access_token=token,
+                role=jwt_role,
+                is_super_admin=is_super,
+                user_id=user.id,
+                institute_id=inst.id,
+                institute_name="Master Administration" if is_super else inst.name,
+                full_name=user.full_name,
+                redirect_url=_redirect_for_role(jwt_role, is_super),
+            )
+
+    await record_audit_log(
+        db,
+        action="LOGIN_FAILED",
+        resource_type="auth",
+        actor_identifier=login_id,
+        actor_role="anonymous",
+        ip_address=client_ip,
+        commit=True,
+    )
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid admin credentials. Username ya password galat hai.",
@@ -267,6 +588,7 @@ async def verify_invite(
     student.is_invite_used = True
     student.is_pin_used = True
     session = ExamSession(
+        institute_id=student.institute_id,
         student_id=student.id,
         ip_address=client_ip,
         location=None,
@@ -281,7 +603,9 @@ async def verify_invite(
             "sub": student.roll_no,
             "role": "student",
             "student_id": student.id,
+            "institute_id": student.institute_id,
             "roll_no": student.roll_no,
+            "candidate_name": student.name,
             "session_id": session.id,
         }
     )
@@ -291,6 +615,9 @@ async def verify_invite(
         student_id=student.id,
         session_id=session.id,
         roll_no=student.roll_no,
+        institute_id=student.institute_id,
+        full_name=student.name,
+        redirect_url="student-dashboard.html",
     )
 
 
@@ -308,6 +635,9 @@ async def coaching_candidate_onboard(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"onboard:{client_ip}", settings.LOGIN_RATE_LIMIT_PER_MINUTE * 2)
+
     roll_no = payload.roll_no.strip().upper()
     name = payload.name.strip()
     if not name or len(name) < 2:
@@ -320,6 +650,39 @@ async def coaching_candidate_onboard(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Valid roll number is required.",
         )
+
+    # Resolve Exam and/or Institute context cleanly from database
+    exam_record: Exam | None = None
+    if payload.exam_id:
+        exam_res = await db.execute(select(Exam).where(Exam.slug == payload.exam_id.strip()))
+        exam_record = exam_res.scalar_one_or_none()
+        if exam_record and exam_record.enrollment_mode == "INVITE_ONLY":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This exam is invite-only. Please use your registered email invitation link or PIN.",
+            )
+
+    coaching_name_clean = payload.coaching_name.strip()
+    resolved_institute_id: int | None = exam_record.institute_id if exam_record else None
+    if resolved_institute_id is None and coaching_name_clean:
+        inst_res = await db.execute(
+            select(Institute).where(
+                or_(
+                    func.lower(Institute.name) == coaching_name_clean.lower(),
+                    func.lower(Institute.code) == coaching_name_clean.lower(),
+                )
+            )
+        )
+        matched_inst = inst_res.scalars().first()
+        if matched_inst:
+            if not matched_inst.is_active or matched_inst.status in {"SUSPENDED", "ARCHIVED"}:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This coaching institute's portal is currently inactive.",
+                )
+            resolved_institute_id = matched_inst.id
+
+    duration_minutes = exam_record.duration_minutes if exam_record else 60
 
     contact = (payload.contact or "").strip()
     email = contact if "@" in contact else f"{roll_no.lower()}@student.examguard.ai"
@@ -343,6 +706,7 @@ async def coaching_candidate_onboard(
                 safe_email = f"{roll_no.lower()}.{int(datetime.now(timezone.utc).timestamp())}@student.examguard.ai"
 
         student = Student(
+            institute_id=resolved_institute_id,
             name=name,
             roll_no=roll_no,
             email=safe_email,
@@ -358,6 +722,8 @@ async def coaching_candidate_onboard(
             student = (await db.execute(select(Student).where(Student.roll_no == roll_no))).scalar_one()
     else:
         student.name = name
+        if student.institute_id is None and resolved_institute_id is not None:
+            student.institute_id = resolved_institute_id
 
     # Prevent duplicate attempts: check if candidate already completed and submitted this examination
     completed_session = (
@@ -376,8 +742,6 @@ async def coaching_candidate_onboard(
             detail="Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain (Exam already completed).",
         )
 
-    client_ip = get_client_ip(request)
-
     # Session reuse: if candidate has an existing active session (not submitted), reuse it
     active_session = (
         await db.execute(
@@ -394,12 +758,18 @@ async def coaching_candidate_onboard(
     if active_session:
         session = active_session
         session.ip_address = client_ip
-        session.location = payload.coaching_name.strip()
+        session.location = coaching_name_clean
+        if session.institute_id is None and resolved_institute_id is not None:
+            session.institute_id = resolved_institute_id
+        if session.exam_id is None and exam_record is not None:
+            session.exam_id = exam_record.id
     else:
         session = ExamSession(
+            institute_id=resolved_institute_id,
+            exam_id=exam_record.id if exam_record else None,
             student_id=student.id,
             ip_address=client_ip,
-            location=payload.coaching_name.strip(),
+            location=coaching_name_clean,
             network_isp=None,
         )
         db.add(session)
@@ -412,10 +782,13 @@ async def coaching_candidate_onboard(
             "sub": student.roll_no,
             "role": "student",
             "student_id": student.id,
+            "institute_id": resolved_institute_id or student.institute_id,
+            "exam_id": exam_record.id if exam_record else None,
+            "duration_minutes": duration_minutes,
             "roll_no": student.roll_no,
             "session_id": session.id,
             "candidate_name": student.name,
-            "coaching_name": payload.coaching_name.strip(),
+            "coaching_name": coaching_name_clean,
         }
     )
     return TokenResponse(
@@ -424,5 +797,357 @@ async def coaching_candidate_onboard(
         student_id=student.id,
         session_id=session.id,
         roll_no=student.roll_no,
+        institute_id=resolved_institute_id or student.institute_id,
+        full_name=student.name,
+        redirect_url="student-dashboard.html",
     )
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=12, max_length=255)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePinRequest(BaseModel):
+    current_pin: str | None = Field(default=None, min_length=6, max_length=6)
+    new_pin: str = Field(..., min_length=6, max_length=6, pattern=r"^[A-Za-z0-9]{6}$")
+
+
+class MfaToggleRequest(BaseModel):
+    enable: bool
+    code: str | None = None
+
+
+@router.get("/me")
+async def get_auth_me(
+    subject: dict = Depends(get_current_subject),
+    db: AsyncSession = Depends(get_db),
+):
+    role = subject.get("role")
+    is_super = is_super_admin_subject(subject)
+    inst_id = subject.get("institute_id")
+    user_id = subject.get("user_id")
+    student_id = subject.get("student_id")
+
+    inst_data = None
+    settings_data = None
+    if inst_id is not None:
+        inst = (await db.execute(select(Institute).where(Institute.id == int(inst_id)))).scalar_one_or_none()
+        if inst:
+            inst_data = {
+                "id": inst.id,
+                "name": inst.name,
+                "code": inst.code,
+                "status": inst.status,
+            }
+        iset = (
+            await db.execute(
+                select(InstituteSettings).where(InstituteSettings.institute_id == int(inst_id))
+            )
+        ).scalar_one_or_none()
+        if iset:
+            settings_data = {
+                "logo_url": iset.logo_url,
+                "primary_color": iset.primary_color,
+                "accent_color": iset.accent_color,
+                "enable_parent_portal": bool(iset.enable_parent_portal),
+                "result_release_policy": iset.result_release_policy,
+            }
+
+    user_data = None
+    if user_id is not None:
+        usr = (await db.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+        if usr:
+            user_data = {
+                "id": usr.id,
+                "email": usr.email,
+                "full_name": usr.full_name,
+                "phone": usr.phone,
+                "mfa_enabled": bool(usr.mfa_enabled),
+            }
+
+    student_data = None
+    if student_id is not None:
+        stu = (await db.execute(select(Student).where(Student.id == int(student_id)))).scalar_one_or_none()
+        if stu:
+            student_data = {
+                "id": stu.id,
+                "roll_no": stu.roll_no,
+                "name": stu.name,
+                "email": stu.email,
+                "phone": stu.phone,
+            }
+
+    return {
+        "subject": subject.get("sub"),
+        "role": role,
+        "is_super_admin": is_super,
+        "redirect_url": _redirect_for_role(str(role or ""), is_super),
+        "institute": inst_data,
+        "institute_settings": settings_data,
+        "user": user_data,
+        "student": student_data,
+    }
+
+
+@router.post("/logout")
+async def logout_session(
+    request: Request,
+    subject: dict = Depends(get_current_subject),
+    db: AsyncSession = Depends(get_db),
+):
+    await record_audit_log(
+        db,
+        action="LOGOUT",
+        resource_type="auth",
+        actor_user_id=subject.get("user_id"),
+        actor_identifier=str(subject.get("sub") or "unknown"),
+        actor_role=str(subject.get("role") or "unknown"),
+        institute_id=subject.get("institute_id"),
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return {"status": "logged_out"}
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"forgot-password:{client_ip}", settings.LOGIN_RATE_LIMIT_PER_MINUTE)
+    email_clean = str(payload.email).strip().lower()
+
+    user = (
+        await db.execute(select(User).where(func.lower(User.email) == email_clean))
+    ).scalar_one_or_none()
+
+    email_dispatched = False
+    delivery_status = "processed"
+    if user and user.is_active:
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        db.add(
+            PasswordResetToken(
+                user_id=user.id,
+                email=email_clean,
+                token_hash=token_hash,
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+            )
+        )
+        await db.commit()
+
+        reset_link = f"{settings.FRONTEND_URL.rstrip('/')}/src/pages/login.html?reset_token={raw_token}"
+        body = (
+            f"Hello {user.full_name},\n\n"
+            f"Use the following password reset token within 30 minutes:\n{raw_token}\n\n"
+            f"Or open: {reset_link}\n"
+        )
+        try:
+            await asyncio.to_thread(send_email, email_clean, "ExamGuard AI Password Reset", body)
+            email_dispatched = True
+            delivery_status = "sent"
+        except EmailConfigurationError:
+            delivery_status = "smtp_not_configured"
+        except EmailDeliveryError:
+            delivery_status = "smtp_delivery_failed"
+
+        await record_audit_log(
+            db,
+            action="PASSWORD_RESET_REQUESTED",
+            resource_type="user",
+            resource_id=user.id,
+            actor_user_id=user.id,
+            actor_identifier=email_clean,
+            actor_role=user.global_role,
+            ip_address=client_ip,
+            details={"delivery_status": delivery_status},
+            commit=True,
+        )
+
+    return {
+        "status": delivery_status,
+        "email_dispatched": email_dispatched,
+        "message": "If an active account matches that email address, password reset instructions have been processed.",
+    }
+
+
+@router.post("/reset-password")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    token_hash = hashlib.sha256(payload.token.strip().encode("utf-8")).hexdigest()
+    rec = (
+        await db.execute(
+            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        )
+    ).scalar_one_or_none()
+    now_utc = datetime.now(timezone.utc)
+    if not rec or rec.used_at is not None or _as_aware_utc(rec.expires_at) < now_utc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired password reset token.",
+        )
+
+    user = (
+        await db.execute(select(User).where(User.id == rec.user_id))
+    ).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.")
+
+    new_hash = hash_secret(payload.new_password)
+    user.password_hash = new_hash
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    rec.used_at = now_utc
+
+    inst_memberships = (
+        await db.execute(
+            select(InstituteMembership).where(
+                InstituteMembership.user_id == user.id,
+                InstituteMembership.role == "INSTITUTE_ADMIN",
+            )
+        )
+    ).scalars().all()
+    for mem in inst_memberships:
+        inst = (await db.execute(select(Institute).where(Institute.id == mem.institute_id))).scalar_one_or_none()
+        if inst:
+            inst.password_hash = new_hash
+
+    await record_audit_log(
+        db,
+        action="PASSWORD_RESET_COMPLETED",
+        resource_type="user",
+        resource_id=user.id,
+        actor_user_id=user.id,
+        actor_identifier=user.email,
+        actor_role=user.global_role,
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return {"status": "password_reset_success"}
+
+
+@router.post("/change-password")
+async def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    subject: dict = Depends(get_current_subject),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = subject.get("user_id")
+    inst_id = subject.get("institute_id")
+    new_hash = hash_secret(payload.new_password)
+
+    if user_id:
+        user = (await db.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+        if not user or not verify_secret(payload.current_password, user.password_hash):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+        user.password_hash = new_hash
+    elif inst_id:
+        inst = (await db.execute(select(Institute).where(Institute.id == int(inst_id)))).scalar_one_or_none()
+        if not inst or not verify_secret(payload.current_password, inst.password_hash):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+        inst.password_hash = new_hash
+    else:
+        raise HTTPException(status_code=400, detail="Password change is not supported for this account type.")
+
+    await record_audit_log(
+        db,
+        action="PASSWORD_CHANGED",
+        resource_type="auth",
+        actor_user_id=user_id,
+        actor_identifier=str(subject.get("sub") or "user"),
+        actor_role=str(subject.get("role") or "user"),
+        institute_id=inst_id,
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return {"status": "password_changed"}
+
+
+@router.post("/change-pin")
+async def change_student_pin(
+    payload: ChangePinRequest,
+    request: Request,
+    subject: dict = Depends(require_student),
+    db: AsyncSession = Depends(get_db),
+):
+    student_id = subject.get("student_id")
+    student = (await db.execute(select(Student).where(Student.id == int(student_id)))).scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found.")
+    if payload.current_pin and student.secret_pin:
+        if not verify_secret(payload.current_pin.strip().upper(), student.secret_pin):
+            raise HTTPException(status_code=400, detail="Current PIN is incorrect.")
+
+    student.secret_pin = hash_secret(payload.new_pin.strip().upper())
+    student.is_pin_used = False
+    await record_audit_log(
+        db,
+        action="STUDENT_PIN_CHANGED",
+        resource_type="student",
+        resource_id=student.id,
+        actor_identifier=student.roll_no or str(student.id),
+        actor_role="student",
+        institute_id=student.institute_id,
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return {"status": "pin_updated"}
+
+
+@router.post("/mfa/setup")
+async def setup_mfa(
+    subject: dict = Depends(get_current_subject),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = subject.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="MFA requires a registered user record.")
+    user = (await db.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    secret_bytes = secrets.token_bytes(20)
+    secret_b32 = base64.b32encode(secret_bytes).decode("ascii").rstrip("=")
+    user.mfa_secret = secret_b32
+    await db.commit()
+    otpauth_uri = f"otpauth://totp/ExamGuardAI:{user.email}?secret={secret_b32}&issuer=ExamGuardAI"
+    return {"secret": secret_b32, "otpauth_uri": otpauth_uri, "mfa_enabled": bool(user.mfa_enabled)}
+
+
+@router.post("/mfa/toggle")
+async def toggle_mfa(
+    payload: MfaToggleRequest,
+    subject: dict = Depends(get_current_subject),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = subject.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="MFA requires a registered user record.")
+    user = (await db.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if payload.enable:
+        if not user.mfa_secret or not _verify_totp(user.mfa_secret, payload.code):
+            raise HTTPException(status_code=400, detail="Valid 6-digit authenticator code required to enable MFA.")
+        user.mfa_enabled = True
+    else:
+        user.mfa_enabled = False
+    await db.commit()
+    return {"mfa_enabled": bool(user.mfa_enabled)}
+
 

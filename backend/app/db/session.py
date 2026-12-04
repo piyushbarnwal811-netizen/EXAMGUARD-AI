@@ -7,7 +7,17 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import get_settings
-from app.db.models import Base, CodingContest, CodingProblem, CodingTestCase, Institute, Question
+from app.db.models import (
+    Base,
+    CodingContest,
+    CodingProblem,
+    CodingTestCase,
+    Institute,
+    InstituteMembership,
+    InstituteSettings,
+    Question,
+    User,
+)
 
 settings = get_settings()
 
@@ -183,6 +193,200 @@ def _ensure_coding_problem_language_column(sync_conn) -> None:
         )
 
 
+def _add_columns_if_missing(
+    sync_conn,
+    table_name: str,
+    columns: dict[str, str],
+    indexes: list[tuple[str, str]] | None = None,
+) -> None:
+    inspector = inspect(sync_conn)
+    if table_name not in inspector.get_table_names():
+        return
+
+    existing_columns = {col["name"] for col in inspector.get_columns(table_name)}
+    for col_name, col_def in columns.items():
+        if col_name not in existing_columns:
+            sync_conn.exec_driver_sql(
+                f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}"
+            )
+
+    if indexes:
+        existing_indexes = {idx["name"] for idx in inspector.get_indexes(table_name)}
+        for idx_name, idx_cols in indexes:
+            if idx_name not in existing_indexes:
+                sync_conn.exec_driver_sql(
+                    f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({idx_cols})"
+                )
+
+
+def _ensure_saas_phase1_columns(sync_conn) -> None:
+    is_pg = sync_conn.dialect.name == "postgresql"
+    ts_type = "TIMESTAMP WITH TIME ZONE" if is_pg else "DATETIME"
+    bool_false = "BOOLEAN NOT NULL DEFAULT FALSE" if is_pg else "BOOLEAN NOT NULL DEFAULT 0"
+
+    _add_columns_if_missing(
+        sync_conn,
+        "institutes",
+        {
+            "uuid": "VARCHAR(36)",
+            "address": "TEXT",
+            "website": "VARCHAR(255)",
+            "status": "VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'",
+            "max_students": "INTEGER NOT NULL DEFAULT 500",
+            "max_teachers": "INTEGER NOT NULL DEFAULT 25",
+            "max_exams": "INTEGER NOT NULL DEFAULT 100",
+            "deleted_at": ts_type,
+        },
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "institute_settings",
+        {
+            "enable_parent_portal": bool_false,
+            "allow_teacher_result_publish": bool_false,
+        },
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "users",
+        {
+            "mfa_enabled": bool_false,
+            "mfa_secret": "VARCHAR(128)",
+        },
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "exams",
+        {
+            "exam_type": "VARCHAR(30) NOT NULL DEFAULT 'SCHEDULED'",
+            "subject_id": "INTEGER REFERENCES subjects(id) ON DELETE SET NULL",
+            "teacher_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "passing_marks": "FLOAT NOT NULL DEFAULT 0.0",
+            "randomize_questions": bool_false,
+            "randomize_options": bool_false,
+            "proctor_config_json": "TEXT",
+        },
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "exam_assignments",
+        {
+            "invigilator_user_id": "INTEGER REFERENCES users(id) ON DELETE CASCADE",
+        },
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "students",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "batch_id": "INTEGER REFERENCES batches(id) ON DELETE SET NULL",
+            "course_id": "INTEGER REFERENCES courses(id) ON DELETE SET NULL",
+            "phone": "VARCHAR(30)",
+            "status": "VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'",
+            "deleted_at": ts_type,
+        },
+        indexes=[("ix_students_institute_id", "institute_id")],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "exam_sessions",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "exam_id": "INTEGER REFERENCES exams(id) ON DELETE SET NULL",
+            "status": "VARCHAR(30) NOT NULL DEFAULT 'IN_PROGRESS'",
+            "trust_score": "FLOAT NOT NULL DEFAULT 100.0",
+            "is_frozen": bool_false,
+            "freeze_reason": "VARCHAR(255)",
+            "consent_accepted_at": ts_type,
+        },
+        indexes=[
+            ("ix_exam_sessions_institute_id", "institute_id"),
+            ("ix_exam_sessions_exam_id", "exam_id"),
+        ],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "exam_logs",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "exam_id": "INTEGER REFERENCES exams(id) ON DELETE SET NULL",
+            "review_status": "VARCHAR(20) NOT NULL DEFAULT 'PENDING'",
+            "reviewed_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "reviewed_at": ts_type,
+            "invigilator_notes": "TEXT",
+            "escalated_to_admin": bool_false,
+        },
+        indexes=[("ix_exam_logs_institute_timestamp", "institute_id, timestamp")],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "questions",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "exam_id": "INTEGER REFERENCES exams(id) ON DELETE SET NULL",
+            "subject_name": "VARCHAR(120)",
+            "topic": "VARCHAR(150)",
+            "difficulty": "VARCHAR(20) NOT NULL DEFAULT 'Medium'",
+            "question_type": "VARCHAR(30) NOT NULL DEFAULT 'SINGLE_MCQ'",
+            "marks": "FLOAT NOT NULL DEFAULT 1.0",
+            "negative_marks": "FLOAT NOT NULL DEFAULT 0.0",
+            "explanation": "TEXT",
+            "tags_json": "TEXT",
+            "source": "VARCHAR(20) NOT NULL DEFAULT 'MANUAL'",
+            "review_status": "VARCHAR(20) NOT NULL DEFAULT 'APPROVED'",
+            "created_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        },
+        indexes=[
+            ("ix_questions_institute_id", "institute_id"),
+            ("ix_questions_exam_id", "exam_id"),
+        ],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "responses",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "exam_id": "INTEGER REFERENCES exams(id) ON DELETE SET NULL",
+            "session_id": "INTEGER REFERENCES exam_sessions(id) ON DELETE CASCADE",
+            "marks_awarded": "FLOAT",
+        },
+        indexes=[
+            ("ix_responses_institute_id", "institute_id"),
+            ("ix_responses_session_id", "session_id"),
+        ],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "coding_contests",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "created_by_user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+        },
+        indexes=[("ix_coding_contests_institute_id", "institute_id")],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "code_submissions",
+        {
+            "institute_id": "INTEGER REFERENCES institutes(id) ON DELETE SET NULL",
+            "session_id": "INTEGER REFERENCES exam_sessions(id) ON DELETE SET NULL",
+        },
+        indexes=[("ix_code_submissions_institute_id", "institute_id")],
+    )
+
+
 async def _seed_questions() -> None:
     async with AsyncSessionLocal() as db:
         count = await db.scalar(select(func.count(Question.id)))
@@ -303,14 +507,69 @@ async def _seed_coding_contest() -> None:
         await db.commit()
 
 
+async def _ensure_user_and_settings_for_institute(
+    db: AsyncSession,
+    inst: Institute,
+    role: str,
+    global_role: str = "USER",
+) -> None:
+    if not inst.uuid:
+        import uuid as _uuid
+        inst.uuid = str(_uuid.uuid4())
+
+    settings_row = await db.get(InstituteSettings, inst.id)
+    if not settings_row:
+        db.add(InstituteSettings(institute_id=inst.id))
+
+    user_email = (inst.email or f"{inst.username}@institute.examguard.ai").strip().lower()
+    user_res = await db.execute(
+        select(User).where(
+            or_(
+                func.lower(User.email) == user_email,
+                func.lower(User.username) == inst.username.strip().lower(),
+            )
+        )
+    )
+    user = user_res.scalars().first()
+    if not user:
+        user = User(
+            email=user_email,
+            username=inst.username.strip().lower(),
+            full_name=inst.contact_person or inst.name,
+            phone=inst.phone,
+            password_hash=inst.password_hash,
+            global_role=global_role,
+            is_active=inst.is_active,
+        )
+        db.add(user)
+        await db.flush()
+
+    mem_res = await db.execute(
+        select(InstituteMembership).where(
+            InstituteMembership.institute_id == inst.id,
+            InstituteMembership.user_id == user.id,
+        )
+    )
+    if not mem_res.scalar_one_or_none():
+        db.add(
+            InstituteMembership(
+                institute_id=inst.id,
+                user_id=user.id,
+                role=role,
+                is_active=inst.is_active,
+            )
+        )
+
+
 async def _seed_super_admin_and_institutes() -> None:
     from app.core.security import hash_secret
+
     async with AsyncSessionLocal() as db:
         admin_username = settings.ADMIN_USERNAME.strip()
         admin_email = "piyushbarnwal811@gmail.com"
 
         # 1. Ensure Super Admin account is seeded safely in the database
-        existing_admin = await db.execute(
+        existing_admin_res = await db.execute(
             select(Institute).where(
                 or_(
                     func.lower(Institute.username) == admin_username.lower(),
@@ -319,7 +578,8 @@ async def _seed_super_admin_and_institutes() -> None:
                 )
             )
         )
-        if not existing_admin.scalar_one_or_none():
+        super_admin = existing_admin_res.scalars().first()
+        if not super_admin:
             super_admin = Institute(
                 name="Master Administration",
                 code="SUPER-ADMIN",
@@ -329,15 +589,27 @@ async def _seed_super_admin_and_institutes() -> None:
                 phone="9876543210",
                 email=admin_email,
                 is_active=True,
+                status="ACTIVE",
             )
             db.add(super_admin)
             try:
+                await db.commit()
+                await db.refresh(super_admin)
+            except IntegrityError:
+                await db.rollback()
+                super_admin = None
+
+        if super_admin:
+            try:
+                await _ensure_user_and_settings_for_institute(
+                    db, super_admin, role="INSTITUTE_ADMIN", global_role="SUPER_ADMIN"
+                )
                 await db.commit()
             except IntegrityError:
                 await db.rollback()
 
         # 2. Ensure Seed Coaching (Target Topper Classes) is seeded safely
-        existing_topper = await db.execute(
+        existing_topper_res = await db.execute(
             select(Institute).where(
                 or_(
                     func.lower(Institute.username) == "targettopper",
@@ -345,7 +617,8 @@ async def _seed_super_admin_and_institutes() -> None:
                 )
             )
         )
-        if not existing_topper.scalar_one_or_none():
+        target_topper = existing_topper_res.scalars().first()
+        if not target_topper:
             target_topper = Institute(
                 name="Target Topper Classes",
                 code="TARGET-TOPPER",
@@ -355,8 +628,147 @@ async def _seed_super_admin_and_institutes() -> None:
                 phone="9876543210",
                 email="targettopper@example.com",
                 is_active=True,
+                status="ACTIVE",
             )
             db.add(target_topper)
+            try:
+                await db.commit()
+                await db.refresh(target_topper)
+            except IntegrityError:
+                await db.rollback()
+                target_topper = None
+
+        if target_topper:
+            try:
+                await _ensure_user_and_settings_for_institute(
+                    db, target_topper, role="INSTITUTE_ADMIN", global_role="USER"
+                )
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+
+
+async def _seed_platform_and_plans() -> None:
+    from datetime import timedelta, timezone
+    from app.db.models import (
+        Institute,
+        InstituteSubscription,
+        PlatformSettings,
+        SubscriptionPlan,
+    )
+
+    async with AsyncSessionLocal() as db:
+        pset = (await db.execute(select(PlatformSettings).where(PlatformSettings.id == 1))).scalar_one_or_none()
+        if not pset:
+            db.add(
+                PlatformSettings(
+                    id=1,
+                    platform_name="ExamGuard AI",
+                    maintenance_mode=False,
+                    support_email="support@examguard.ai",
+                    feature_flags_json='{"ai_proctoring":true,"coding_judge":true,"parent_portal":true,"razorpay_billing":false}',
+                )
+            )
+            await db.commit()
+
+        default_plans = [
+            {
+                "name": "Free Trial",
+                "code": "TRIAL",
+                "description": "14-day evaluation plan for coaching institutes",
+                "price_monthly": 0.0,
+                "price_quarterly": 0.0,
+                "price_annual": 0.0,
+                "max_students": 100,
+                "max_teachers": 5,
+                "max_exams": 10,
+                "storage_limit_mb": 512,
+                "features_json": '{"ai_proctoring":true,"coding_sandbox":true,"parent_portal":false}',
+            },
+            {
+                "name": "Starter Coaching",
+                "code": "STARTER",
+                "description": "Ideal for emerging tuition and coaching centres",
+                "price_monthly": 2999.0,
+                "price_quarterly": 7999.0,
+                "price_annual": 29990.0,
+                "max_students": 500,
+                "max_teachers": 25,
+                "max_exams": 100,
+                "storage_limit_mb": 5120,
+                "features_json": '{"ai_proctoring":true,"coding_sandbox":true,"parent_portal":true}',
+            },
+            {
+                "name": "Professional Institute",
+                "code": "PRO",
+                "description": "Full-scale online assessment suite for competitive institutes",
+                "price_monthly": 7999.0,
+                "price_quarterly": 21999.0,
+                "price_annual": 79990.0,
+                "max_students": 2500,
+                "max_teachers": 100,
+                "max_exams": 500,
+                "storage_limit_mb": 20480,
+                "features_json": '{"ai_proctoring":true,"coding_sandbox":true,"parent_portal":true,"custom_branding":true}',
+            },
+            {
+                "name": "University Enterprise",
+                "code": "ENTERPRISE",
+                "description": "High-concurrency universities and national exam bodies",
+                "price_monthly": 19999.0,
+                "price_quarterly": 54999.0,
+                "price_annual": 199990.0,
+                "max_students": 15000,
+                "max_teachers": 500,
+                "max_exams": 5000,
+                "storage_limit_mb": 102400,
+                "features_json": '{"ai_proctoring":true,"coding_sandbox":true,"parent_portal":true,"custom_branding":true,"priority_sla":true}',
+            },
+        ]
+
+        plan_by_code = {}
+        for item in default_plans:
+            existing = (
+                await db.execute(select(SubscriptionPlan).where(SubscriptionPlan.code == item["code"]))
+            ).scalar_one_or_none()
+            if not existing:
+                existing = SubscriptionPlan(**item)
+                db.add(existing)
+                try:
+                    await db.commit()
+                    await db.refresh(existing)
+                except IntegrityError:
+                    await db.rollback()
+                    existing = (
+                        await db.execute(select(SubscriptionPlan).where(SubscriptionPlan.code == item["code"]))
+                    ).scalar_one_or_none()
+            if existing:
+                plan_by_code[item["code"]] = existing
+
+        # Assign a default starter subscription for any non-super-admin institute without one
+        starter_plan = plan_by_code.get("STARTER") or plan_by_code.get("TRIAL")
+        if starter_plan:
+            institutes = (await db.execute(select(Institute).where(func.upper(Institute.code) != "SUPER-ADMIN"))).scalars().all()
+            for inst in institutes:
+                sub_exists = (
+                    await db.execute(
+                        select(InstituteSubscription.id).where(InstituteSubscription.institute_id == inst.id)
+                    )
+                ).first()
+                if not sub_exists:
+                    from datetime import datetime
+                    now = datetime.now(timezone.utc)
+                    db.add(
+                        InstituteSubscription(
+                            institute_id=inst.id,
+                            plan_id=starter_plan.id,
+                            billing_cycle="MONTHLY",
+                            status="TRIAL",
+                            started_at=now,
+                            expires_at=now + timedelta(days=30),
+                            auto_renew=False,
+                        )
+                    )
             try:
                 await db.commit()
             except IntegrityError:
@@ -369,9 +781,11 @@ async def init_db() -> None:
         await conn.run_sync(_ensure_student_invite_columns)
         await conn.run_sync(_ensure_exam_log_session_column)
         await conn.run_sync(_ensure_coding_problem_language_column)
+        await conn.run_sync(_ensure_saas_phase1_columns)
+    await _seed_super_admin_and_institutes()
+    await _seed_platform_and_plans()
     await _seed_questions()
     await _seed_coding_contest()
-    await _seed_super_admin_and_institutes()
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:

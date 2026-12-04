@@ -787,6 +787,7 @@ def test_python_code_uses_local_fallback_when_executor_is_unavailable(monkeypatc
 
 def test_coaching_mcq_shuffled_options_grade_accurately_and_export(client):
     admin_headers = {"Authorization": f"Bearer {_admin_token(client)}"}
+    assert client.delete("/api/exam/admin/questions/all", headers=admin_headers).status_code == 200
 
     q_resp = client.post(
         "/api/exam/admin/questions",

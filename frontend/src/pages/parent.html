@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Parent Portal | ExamGuard AI</title>
+    <link rel="stylesheet" href="../css/style.css" />
+  </head>
+  <body>
+    <div id="portalToastContainer" class="toast-container" aria-live="polite"></div>
+
+    <div class="portal-shell">
+      <aside class="portal-sidebar" id="portalSidebar">
+        <div class="portal-brand-box">
+          <div class="brand" style="font-size:1.15rem;">ExamGuard AI</div>
+          <div class="portal-role-badge">Guardian · Parent Portal</div>
+        </div>
+        <nav class="portal-nav-list">
+          <button type="button" class="portal-nav-item active" data-section-target="overview">👨‍👩‍👧 Linked Child Overview</button>
+          <button type="button" class="portal-nav-item" data-section-target="progress">📊 Results &amp; Progress</button>
+          <button type="button" class="portal-nav-item" data-section-target="profile">👤 Change Password</button>
+        </nav>
+        <div style="padding-top:12px; border-top:1px solid var(--line);">
+          <button type="button" class="button-danger btn-sm" style="width:100%;" data-portal-logout>Logout</button>
+        </div>
+      </aside>
+
+      <div class="portal-main">
+        <header class="portal-topbar">
+          <div style="display:flex; align-items:center; gap:12px;">
+            <button type="button" class="button-secondary btn-sm portal-mobile-toggle" id="portalMobileToggle">☰ Menu</button>
+            <div>
+              <h2 style="margin:0; font-size:1.1rem;">Parent Progress Portal</h2>
+              <span class="muted" id="parentIdentity" style="font-size:0.8rem;">Loading linked records...</span>
+            </div>
+          </div>
+          <div class="portal-topbar-actions">
+            <button type="button" class="button-secondary btn-sm" id="portalNotifBell">🔔 Alerts <span id="portalNotifBadge" class="portal-badge ok" style="display:none;">0</span></button>
+          </div>
+        </header>
+
+        <main class="portal-content">
+          <div id="parentPortalDisabledBanner" class="card" style="display:none; border-color:rgba(245,158,11,0.5);">
+            <h3 style="margin-top:0;">Parent Portal Disabled</h3>
+            <p class="muted">This institute has currently disabled Parent Portal access in Institute Settings.</p>
+          </div>
+
+          <section class="portal-section active" id="sec-overview">
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Linked Students</h3>
+              <div id="parentChildrenList"></div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Institute Announcements</h3>
+              <div id="parentAnnouncementsList"></div>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-progress">
+            <div class="card" style="margin-bottom:14px;">
+              <label>Select Child <select id="parentChildSelect"></select></label>
+            </div>
+            <div class="card" style="margin-bottom:18px;">
+              <h3 style="margin-top:0;">Upcoming Examinations</h3>
+              <div id="parentUpcomingExams"></div>
+            </div>
+            <div class="card">
+              <h3 style="margin-top:0;">Published Results</h3>
+              <div class="portal-table-wrap">
+                <table class="portal-table">
+                  <thead><tr><th>Examination</th><th>Status</th><th>Score</th><th>Submitted</th></tr></thead>
+                  <tbody id="parentResultsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="portal-section" id="sec-profile">
+            <div class="card" style="max-width:480px;">
+              <h3 style="margin-top:0;">Update Password</h3>
+              <form id="parentChangePwForm" style="display:grid; gap:10px;">
+                <label>Current Password <input type="password" name="current_password" required /></label>
+                <label>New Password <input type="password" name="new_password" minlength="6" required /></label>
+                <button type="submit" class="button">Update Password</button>
+              </form>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <aside class="portal-notif-drawer" id="portalNotifDrawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Notifications</h3>
+        <button type="button" class="button-secondary btn-sm" id="portalNotifClose">✕</button>
+      </div>
+      <button type="button" class="button-secondary btn-sm" id="portalNotifReadAll" style="margin-bottom:12px;">Mark All Read</button>
+      <div id="portalNotifList" style="overflow-y:auto; flex:1;"></div>
+    </aside>
+
+    <script src="../js/portal_shell.js"></script>
+    <script src="../js/parent.js"></script>
+  </body>
+</html>

@@ -173,3 +173,29 @@ test("proctor_ai triggers bilingual student alert popup and haptic feedback on s
   assert.match(proctorAi, /navigator\.vibrate/);
   assert.match(proctorAi, /examguard:secondary-phone-detected/);
 });
+
+test("six role-based portals and routing helpers are wired and built", () => {
+  const viteConfig = read("vite.config.js");
+  const main = read("src/js/main.js");
+  const precheck = read("src/js/precheck.js");
+  const superAdmin = read("src/pages/super-admin.html");
+  const teacher = read("src/pages/teacher.html");
+  const invigilator = read("src/pages/invigilator.html");
+  const parent = read("src/pages/parent.html");
+  const studentDash = read("src/pages/student-dashboard.html");
+  const portalShell = read("src/js/portal_shell.js");
+
+  assert.match(viteConfig, /super-admin\.html/);
+  assert.match(viteConfig, /teacher\.html/);
+  assert.match(viteConfig, /invigilator\.html/);
+  assert.match(viteConfig, /parent\.html/);
+  assert.match(main, /super-admin\.html/);
+  assert.match(main, /MFA_REQUIRED/);
+  assert.match(precheck, /examguard_proctor_config/);
+  assert.match(superAdmin, /super_admin\.js/);
+  assert.match(teacher, /teacher\.js/);
+  assert.match(invigilator, /invigilator_portal\.js/);
+  assert.match(parent, /parent\.js/);
+  assert.match(studentDash, /student_portal\.js/);
+  assert.match(portalShell, /ExamGuardPortal/);
+});

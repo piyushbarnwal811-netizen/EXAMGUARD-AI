@@ -1,4 +1,7 @@
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import secrets
+import time
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -16,6 +19,17 @@ optional_oauth2_scheme = OAuth2PasswordBearer(
     auto_error=False,
 )
 
+ADMIN_ROLES = {"admin", "coaching_admin", "institute_admin"}
+INVIGILATOR_ROLES = {"admin", "coaching_admin", "institute_admin", "invigilator"}
+TEACHER_ROLES = {"admin", "coaching_admin", "institute_admin", "teacher"}
+STAFF_ROLES = {"admin", "coaching_admin", "institute_admin", "teacher", "invigilator"}
+PARENT_ROLES = {"parent"}
+
+# Short-lived, single-use WebSocket / SSE tickets (keyed by random token)
+_WS_TICKETS: dict[str, dict[str, Any]] = {}
+# Sliding-window in-memory rate limit buckets
+_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+
 
 def hash_secret(value: str) -> str:
     return pwd_context.hash(value)
@@ -25,10 +39,12 @@ def verify_secret(plain_value: str, hashed_value: str) -> bool:
     return pwd_context.verify(plain_value, hashed_value)
 
 
-def create_access_token(data: dict[str, Any]) -> str:
-    expires_at = datetime.now(timezone.utc) + timedelta(
-        minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
-    )
+def create_access_token(
+    data: dict[str, Any],
+    expires_minutes: int | None = None,
+) -> str:
+    ttl_minutes = expires_minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
     payload = {**data, "exp": expires_at}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -70,9 +86,39 @@ def require_role(required_role: str):
     return checker
 
 
+def is_super_admin_subject(subject: dict[str, Any]) -> bool:
+    return subject.get("role") == "admin" and bool(subject.get("is_super_admin", False))
+
+
+def get_subject_institute_id(subject: dict[str, Any]) -> int | None:
+    raw = subject.get("institute_id")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def require_tenant_institute_id(subject: dict[str, Any]) -> int | None:
+    """
+    Returns None for unrestricted Super Admin,
+    or enforces a valid integer institute_id for tenant-scoped staff.
+    """
+    if is_super_admin_subject(subject):
+        return None
+    inst_id = get_subject_institute_id(subject)
+    if inst_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant institute membership required for this operation.",
+        )
+    return inst_id
+
+
 def require_admin(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
     role = subject.get("role")
-    if role not in {"admin", "coaching_admin"}:
+    if role not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin permissions required.",
@@ -80,10 +126,38 @@ def require_admin(subject: dict[str, Any] = Depends(get_current_subject)) -> dic
     return subject
 
 
-def require_super_admin(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
+def require_invigilator(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
     role = subject.get("role")
-    is_super = subject.get("is_super_admin", False)
-    if role != "admin" or not is_super:
+    if role not in INVIGILATOR_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invigilator or Admin permissions required.",
+        )
+    return subject
+
+
+def require_teacher(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
+    role = subject.get("role")
+    if role not in TEACHER_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Teacher or Admin permissions required.",
+        )
+    return subject
+
+
+def require_staff(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
+    role = subject.get("role")
+    if role not in STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Staff permissions required.",
+        )
+    return subject
+
+
+def require_super_admin(subject: dict[str, Any] = Depends(get_current_subject)) -> dict[str, Any]:
+    if not is_super_admin_subject(subject):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Master Administrator permissions required.",
@@ -92,3 +166,64 @@ def require_super_admin(subject: dict[str, Any] = Depends(get_current_subject)) 
 
 
 require_student = require_role("student")
+require_parent = require_role("parent")
+
+
+def require_user_id(subject: dict[str, Any]) -> int:
+    raw = subject.get("user_id")
+    if raw is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User identity claim missing from token.",
+        )
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid user identity claim.",
+        ) from exc
+
+
+def check_rate_limit(key: str, limit: int, window_seconds: int = 60) -> None:
+    """Sliding-window rate limiter; raises HTTP 429 if limit is exceeded."""
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    bucket = _RATE_BUCKETS[key]
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please wait a moment and try again.",
+        )
+    bucket.append(now)
+
+
+def issue_ws_ticket(claims: dict[str, Any], ttl_seconds: int | None = None) -> str:
+    """Issues a short-lived, single-use ticket for WebSocket or SSE authentication."""
+    now = time.monotonic()
+    # Prune expired tickets
+    expired = [k for k, v in _WS_TICKETS.items() if v["expires_mono"] < now]
+    for k in expired:
+        _WS_TICKETS.pop(k, None)
+
+    ttl = ttl_seconds or settings.WS_TICKET_TTL_SECONDS
+    ticket = secrets.token_urlsafe(32)
+    _WS_TICKETS[ticket] = {
+        "claims": dict(claims),
+        "expires_mono": now + ttl,
+    }
+    return ticket
+
+
+def consume_ws_ticket(ticket: str) -> dict[str, Any] | None:
+    """Consumes and validates a single-use WS/SSE ticket."""
+    if not ticket:
+        return None
+    record = _WS_TICKETS.pop(ticket, None)
+    if not record:
+        return None
+    if record["expires_mono"] < time.monotonic():
+        return None
+    return record["claims"]
