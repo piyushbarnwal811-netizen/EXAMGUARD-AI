@@ -981,3 +981,27 @@ class ParentStudentLink(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
+
+
+class PlatformRating(Base):
+    __tablename__ = "platform_ratings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    rater_key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    institute_id: Mapped[int | None] = mapped_column(
+        ForeignKey("institutes.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    rater_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    rater_name: Mapped[str] = mapped_column(String(140), nullable=False)
+    institute_name: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
+    review_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False, index=True
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=True
+    )

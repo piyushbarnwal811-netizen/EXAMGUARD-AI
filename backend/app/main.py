@@ -20,6 +20,7 @@ from app.api import (
     parent,
     proctor,
     questions,
+    ratings,
     super_admin,
     teacher,
     tracking,
@@ -162,5 +163,6 @@ app.include_router(invigilator.router, prefix="/api")
 app.include_router(parent.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(proctor.router, prefix="/api")
+app.include_router(ratings.router, prefix="/api")
 app.include_router(invigilator_ws.router, prefix="/api")
 app.include_router(invigilator_ws.rest_router, prefix="/api")

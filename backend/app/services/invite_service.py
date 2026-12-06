@@ -14,7 +14,7 @@ def create_invite_token() -> str:
 def hash_invite_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-def build_exam_invite_link(token: str) -> str:
+def build_exam_invite_link(token: str, strict_mode: bool = False) -> str:
     settings = get_settings()
     # Prefer FRONTEND_URL, fallback to FRONTEND_EXAM_URL
     base = getattr(settings, "FRONTEND_URL", "") or getattr(settings, "FRONTEND_EXAM_URL", "") or ""
@@ -27,7 +27,8 @@ def build_exam_invite_link(token: str) -> str:
         base = base.replace("/src/pages/exam.html", "")
     if not base:
         base = "https://examguard-ai.vercel.app"
-    return f"{base}/exam?token={token}"
+    suffix = "&strict_mode=1" if strict_mode else ""
+    return f"{base}/exam?token={token}{suffix}"
 
 def _format_expiry(expires_at: datetime) -> str:
     return expires_at.astimezone().strftime("%Y-%m-%d %H:%M %Z")
@@ -36,11 +37,20 @@ def build_invite_email_body(
     student_name: str,
     invite_link: str,
     expires_at: datetime,
+    strict_mode: bool = False,
 ) -> str:
+    strict_notice = (
+        "\nSECURITY POLICY: STRICT MODE EXAM\n"
+        "- Safe Exam Browser (SEB) is COMPULSORY (normal browsers are blocked).\n"
+        "- Mobile phones and tablets are BLOCKED (open on a Windows/Mac Laptop or PC only).\n\n"
+        if strict_mode
+        else ""
+    )
     return (
         f"Hello {student_name},\n\n"
         f"Open this one-time exam link in Safe Exam Browser (SEB) to start your exam:\n{invite_link}\n\n"
-        f"This link expires on {_format_expiry(expires_at)} and can be used once.\n\n"
+        f"This link expires on {_format_expiry(expires_at)} and can be used once.\n"
+        f"{strict_notice}"
         "Important: before the exam starts, the browser will check whether Safe Exam Browser is installed.\n"
         "If it is not installed, download the Safe Browser and the .seb configuration file, then open the .seb file to launch the exam.\n\n"
         "Steps:\n"
@@ -56,18 +66,30 @@ def build_invite_email_html(
     student_name: str,
     invite_link: str,
     expires_at: datetime,
+    strict_mode: bool = False,
 ) -> str:
     settings = get_settings()
     app_name = escape(settings.APP_NAME)
     safe_name = escape(student_name)
     safe_link = escape(invite_link, quote=True)
     safe_expiry = escape(_format_expiry(expires_at))
+    strict_banner = (
+        '<div style="margin:12px 0;padding:12px;border-radius:6px;background:#fef2f2;'
+        'border:1px solid #fecaca;color:#991b1b;font-size:14px">'
+        '<strong>Strict Mode Exam Policy:</strong> Safe Exam Browser (SEB) is '
+        '<strong>COMPULSORY</strong> and <strong>Mobile/Tablet devices are BLOCKED</strong>. '
+        'Please attempt this exam on a Laptop/Desktop only.'
+        '</div>'
+        if strict_mode
+        else ""
+    )
     return (
         '<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;'
         'color:#202733;line-height:1.6">'
         f'<h1 style="color:#176b5b">{app_name}</h1>'
         f'<p>Hello {safe_name},</p>'
         '<p>Your secure exam invitation is ready. Open the link from Safe Exam Browser:</p>'
+        f'{strict_banner}'
         f'<p><a href="{safe_link}" style="display:inline-block;padding:12px 18px;'
         'background:#176b5b;color:#fff;text-decoration:none;border-radius:4px">Open exam</a></p>'
         f'<p>If the button does not work, use this link:<br><a href="{safe_link}">{safe_link}</a></p>'
@@ -84,10 +106,11 @@ def send_exam_invite_email(
     student_name: str,
     invite_link: str,
     expires_at: datetime,
+    strict_mode: bool = False,
 ) -> None:
     send_email(
         to_email=to_email,
-        subject="Your ExamGuard AI exam access link",
-        body=build_invite_email_body(student_name, invite_link, expires_at),
-        html_body=build_invite_email_html(student_name, invite_link, expires_at),
+        subject="Your ExamGuard AI exam access link" + (" (Strict Mode - SEB Only)" if strict_mode else ""),
+        body=build_invite_email_body(student_name, invite_link, expires_at, strict_mode=strict_mode),
+        html_body=build_invite_email_html(student_name, invite_link, expires_at, strict_mode=strict_mode),
     )

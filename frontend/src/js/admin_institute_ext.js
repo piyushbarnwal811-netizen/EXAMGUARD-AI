@@ -103,10 +103,16 @@
 
   async function loadInstituteExams() {
     const exams = await P.apiFetch("/admin/exams");
-    document.getElementById("instExamsTableBody").innerHTML = exams.map((ex) => `
+    document.getElementById("instExamsTableBody").innerHTML = exams.map((ex) => {
+      const pc = ex.proctor_config || {};
+      const secBadges = [
+        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 SEB Strict</span>' : "",
+        pc.block_mobile ? '<span class="portal-badge danger">💻 PC Only</span>' : "",
+      ].filter(Boolean).join(" ");
+      return `
       <tr>
         <td><strong>${esc(ex.title)}</strong><br><small class="muted"><code>${esc(ex.slug)}</code></small></td>
-        <td>${esc(ex.exam_type)} · ${esc(ex.exam_mode)}</td>
+        <td>${esc(ex.exam_type)} · ${esc(ex.exam_mode)}<br>${secBadges}</td>
         <td>${ex.duration_minutes}m · Pass:${ex.passing_marks} · Neg:${ex.negative_marking}</td>
         <td><span class="portal-badge ${ex.status === "LIVE" ? "ok" : ""}">${esc(ex.status)}</span></td>
         <td>${ex.results_published ? "Published" : "Hidden"}</td>
@@ -116,7 +122,8 @@
           <a class="button-secondary btn-sm" target="_blank" href="${P.resolveApiBase()}/admin/exams/${ex.id}/report-card">Report</a>
         </td>
       </tr>
-    `).join("") || '<tr><td colspan="6" class="muted">No exams created yet.</td></tr>';
+    `;
+    }).join("") || '<tr><td colspan="6" class="muted">No exams created yet.</td></tr>';
 
     document.querySelectorAll("[data-ex-toggle]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -272,6 +279,21 @@
       loadAcademicsAndStaff();
     });
 
+    document.getElementById("instPresetNormalBtn")?.addEventListener("click", () => {
+      const f = document.getElementById("instExamManageForm");
+      if (!f) return;
+      if (f.strict_safe_browser) f.strict_safe_browser.checked = false;
+      if (f.block_mobile) f.block_mobile.checked = false;
+      P.showToast("Normal Mode selected: Mobile + Laptop allowed.", "info");
+    });
+    document.getElementById("instPresetStrictBtn")?.addEventListener("click", () => {
+      const f = document.getElementById("instExamManageForm");
+      if (!f) return;
+      if (f.strict_safe_browser) f.strict_safe_browser.checked = true;
+      if (f.block_mobile) f.block_mobile.checked = true;
+      P.showToast("Strict Mode selected: SEB Compulsory + Mobile Blocked.", "warning");
+    });
+
     document.getElementById("instExamManageForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
@@ -295,6 +317,8 @@
             webcam: f.proctor_webcam.checked,
             fullscreen: f.proctor_fullscreen.checked,
             tab_switch: f.proctor_fullscreen.checked,
+            strict_safe_browser: Boolean(f.strict_safe_browser?.checked),
+            block_mobile: Boolean(f.block_mobile?.checked),
           },
         }),
       });

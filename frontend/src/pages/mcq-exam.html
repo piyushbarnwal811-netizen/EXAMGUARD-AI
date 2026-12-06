@@ -592,6 +592,76 @@
           return window.EXAMGUARD_API_BASE || "https://examguard-ai-317p.onrender.com/api";
         }
 
+        function showStrictSebBlockingOverlay(apiBase) {
+          onboardingGate.style.display = "none";
+          activeExamSection.style.display = "none";
+          let box = document.getElementById("mcqStrictSebGate");
+          if (box) return;
+          box = document.createElement("div");
+          box.id = "mcqStrictSebGate";
+          box.style.cssText = "position:fixed;inset:0;z-index:999999;background:rgba(5,9,18,0.97);display:flex;align-items:center;justify-content:center;padding:24px;";
+          const sebsUrl = "sebs://" + window.location.host + window.location.pathname + window.location.search;
+          const sebCfg = apiBase + "/download/seb-config";
+          const sebExe = apiBase + "/download/safe-browser";
+          box.innerHTML = `
+            <div class="seb-gate-modern exam-hero-card" style="max-width:520px;width:100%;text-align:center;">
+              <div class="hero-shield-badge">🔒 Strict Mode Active</div>
+              <h1 class="gradient-title" style="margin:14px 0 8px;">Safe Exam Browser Compulsory</h1>
+              <p class="muted" style="line-height:1.5;margin-bottom:20px;">
+                This exam requires <strong>Safe Exam Browser (SEB)</strong>. Normal browsers cannot open this assessment.
+              </p>
+              <div class="seb-action-stack">
+                <a href="${sebsUrl}" class="btn-glow" style="padding:14px;display:block;text-decoration:none;">🚀 Open in Safe Exam Browser</a>
+                <div class="seb-btn-grid">
+                  <a href="${sebCfg}" class="button button-secondary" style="padding:11px;text-align:center;">⬇️ Config (.seb)</a>
+                  <a href="${sebExe}" class="button button-secondary" style="padding:11px;text-align:center;">💻 Safe Browser (.exe)</a>
+                </div>
+              </div>
+            </div>
+          `;
+          document.body.appendChild(box);
+        }
+
+        async function enforceExamSecurityPolicyOnLoad() {
+          let cfg = {};
+          try {
+            cfg = JSON.parse(localStorage.getItem("examguard_proctor_config") || "{}") || {};
+          } catch (_) {
+            cfg = {};
+          }
+          const slugParam = query.get("exam_id") || query.get("exam") || (examId && examId !== "exam_default" ? examId : "");
+          if (slugParam) {
+            try {
+              const metaRes = await fetch(`${getApiBase()}/exam/coaching-exam/${encodeURIComponent(slugParam)}`);
+              if (metaRes.ok) {
+                const meta = await metaRes.json();
+                if (meta && meta.proctor_config) {
+                  cfg = Object.assign({}, cfg, meta.proctor_config);
+                }
+              }
+            } catch (_) {}
+          }
+          const strictModeParam = ["1", "true", "yes"].includes((query.get("strict_mode") || "").toLowerCase());
+          const strictSebParam = strictModeParam || ["1", "true", "yes"].includes((query.get("strict_seb") || "").toLowerCase());
+          const blockMobileParam = strictModeParam || ["1", "true", "yes"].includes((query.get("block_mobile") || "").toLowerCase());
+          if (strictSebParam) cfg.strict_safe_browser = true;
+          if (blockMobileParam) cfg.block_mobile = true;
+          localStorage.setItem("examguard_proctor_config", JSON.stringify(cfg));
+
+          if (cfg.block_mobile === true && window.ExamGuardTracking?.blockMobileExam?.("mcq_strict_gate")) {
+            onboardingGate.style.display = "none";
+            activeExamSection.style.display = "none";
+            return false;
+          }
+          const isSeb = /SEB|SafeExamBrowser/i.test(navigator.userAgent || "") || Boolean(window.SafeExamBrowser) || Boolean(window.seb);
+          if (cfg.strict_safe_browser === true && !isSeb) {
+            showStrictSebBlockingOverlay(getApiBase());
+            return false;
+          }
+          return true;
+        }
+        enforceExamSecurityPolicyOnLoad();
+
         function escapeHtml(value) {
           return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
             return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[ch];
@@ -704,9 +774,9 @@
                 exam_id: examId,
               }),
             }, 4);
-            if (res.status === 409) {
+            if (res.status === 409 || res.status === 403) {
               const errData = await res.json().catch(() => ({}));
-              alert(errData.detail || "⚠️ Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain.");
+              alert(errData.detail || "⚠️ Exam access restricted or already submitted.");
               if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.innerHTML = originalBtnHtml;

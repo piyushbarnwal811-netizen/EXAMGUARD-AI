@@ -398,6 +398,7 @@ async function handleAdminLogin(event) {
       if (loginCard) loginCard.style.display = "none";
       if (content) content.style.display = "block";
       await initializeAdminDashboard();
+      window.ExamGuardPortal?.checkAndPromptRating?.();
     } else {
       window.location.href = targetUrl;
     }
@@ -414,6 +415,7 @@ async function handleAdminLogin(event) {
 
 function handleAdminLogout() {
   sessionStorage.removeItem("examguard_admin_session");
+  sessionStorage.removeItem("eg_rating_prompt_skipped");
   localStorage.removeItem("examguard_admin_token");
   localStorage.removeItem("adminToken");
   localStorage.removeItem("examguard_token");
@@ -767,6 +769,8 @@ async function uploadCsv(event) {
   const sendInvitesEl = qs("#sendInvitesOnUpload");
   const sendInvitesFlag = sendInvitesEl ? sendInvitesEl.checked : true;
   formData.append("send_invites", sendInvitesFlag ? "true" : "false");
+  const strictModeEl = qs("#sendInvitesStrictMode");
+  formData.append("strict_mode", strictModeEl?.checked ? "true" : "false");
 
   const submitBtn = qs("#uploadSubmitBtn");
   if (submitBtn) {
@@ -928,8 +932,10 @@ function renderStudentsTable() {
 }
 
 async function resendStudentInvite(studentId) {
+  const strictFlag = Boolean(qs("#sendInvitesStrictMode")?.checked);
+  const query = strictFlag ? "?strict_mode=true" : "";
   try {
-    const result = await postJson(`/admin/students/${studentId}/resend-invite`, {});
+    const result = await postJson(`/admin/students/${studentId}/resend-invite${query}`, {});
     showToast(result.message || "Invite sent successfully!", "success");
     await loadStudentsList();
   } catch (error) {
@@ -939,12 +945,14 @@ async function resendStudentInvite(studentId) {
 
 async function resendAllInvites() {
   const btn = qs("#resendAllInvitesBtn");
+  const strictFlag = Boolean(qs("#sendInvitesStrictMode")?.checked);
+  const strictSuffix = strictFlag ? "&strict_mode=true" : "";
   if (btn) {
     btn.disabled = true;
     btn.textContent = "⏳ Sending to all...";
   }
   try {
-    const data = await postJson("/admin/send-invites?resend_all=true", {});
+    const data = await postJson(`/admin/send-invites?resend_all=true${strictSuffix}`, {});
     const msg = `Dispatched: ${data.sent} sent, ${data.failed} failed.`;
     showToast(msg, data.failed ? "warning" : "success");
     setStatus(msg, data.failed ? "warning" : "success");
@@ -1397,12 +1405,14 @@ async function generatePins() {
 
 async function sendInvites() {
   const btn = qs("[data-send-invites]");
+  const strictFlag = Boolean(qs("#sendInvitesStrictMode")?.checked);
+  const query = strictFlag ? "?strict_mode=true" : "";
   if (btn) {
     btn.disabled = true;
     btn.textContent = "⏳ Sending invites...";
   }
   try {
-    const data = await postJson("/admin/send-invites", {});
+    const data = await postJson(`/admin/send-invites${query}`, {});
     if (data.status === "warning") {
       setStatus(data.message, "warning");
       showToast(data.message, "warning");
@@ -2535,11 +2545,42 @@ function wireMcqStudio() {
   const copyBtn = qs("#btnCopyPubLink");
   const whatsappBtn = qs("#pubWhatsappShareBtn");
   const previewBtn = qs("#pubOpenStudentPreview");
+  const modeNormalBtn = qs("#pubModeNormalBtn");
+  const modeStrictBtn = qs("#pubModeStrictBtn");
+  const pubStrictChk = qs("#pubStrictSeb");
+  const pubMobileChk = qs("#pubBlockMobile");
+
+  function syncPubModeButtons() {
+    const isStrict = Boolean(pubStrictChk?.checked && pubMobileChk?.checked);
+    const isPartialStrict = Boolean(pubStrictChk?.checked || pubMobileChk?.checked);
+    if (modeNormalBtn) {
+      modeNormalBtn.style.border = !isPartialStrict ? "2px solid #00e676" : "1px solid rgba(148,163,184,0.35)";
+      modeNormalBtn.style.background = !isPartialStrict ? "rgba(0,230,118,0.14)" : "rgba(15,23,42,0.7)";
+    }
+    if (modeStrictBtn) {
+      modeStrictBtn.style.border = isStrict ? "2px solid #fbbf24" : "1px solid rgba(251,191,36,0.4)";
+      modeStrictBtn.style.background = isStrict ? "rgba(251,191,36,0.18)" : "rgba(15,23,42,0.7)";
+    }
+  }
+
+  modeNormalBtn?.addEventListener("click", () => {
+    if (pubStrictChk) pubStrictChk.checked = false;
+    if (pubMobileChk) pubMobileChk.checked = false;
+    syncPubModeButtons();
+  });
+  modeStrictBtn?.addEventListener("click", () => {
+    if (pubStrictChk) pubStrictChk.checked = true;
+    if (pubMobileChk) pubMobileChk.checked = true;
+    syncPubModeButtons();
+  });
+  pubStrictChk?.addEventListener("change", syncPubModeButtons);
+  pubMobileChk?.addEventListener("change", syncPubModeButtons);
 
   openPubBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       if (publishModal) publishModal.style.display = "flex";
       if (successView) successView.style.display = "none";
+      syncPubModeButtons();
     });
   });
 
@@ -2553,10 +2594,15 @@ function wireMcqStudio() {
     const examTitle = qs("#pubExamTitle")?.value.trim() || "Online Exam";
     const duration = Number(qs("#pubDuration")?.value || 60);
 
+    const strictSafeBrowser = Boolean(qs("#pubStrictSeb")?.checked);
+    const blockMobile = Boolean(qs("#pubBlockMobile")?.checked);
+
     const payload = {
       coaching_name: coachingName,
       exam_title: examTitle,
       duration_minutes: duration,
+      strict_safe_browser: strictSafeBrowser,
+      block_mobile: blockMobile,
     };
 
     try {
@@ -2570,6 +2616,12 @@ function wireMcqStudio() {
         exam: examTitle,
         duration: String(duration),
       });
+      if (strictSafeBrowser && blockMobile) {
+        qParams.set("strict_mode", "1");
+      } else {
+        if (strictSafeBrowser) qParams.set("strict_seb", "1");
+        if (blockMobile) qParams.set("block_mobile", "1");
+      }
 
       try {
         const res = await postJson("/exam/admin/publish-coaching-exam", payload);
@@ -2579,7 +2631,18 @@ function wireMcqStudio() {
       }
 
       shareUrl = `${base}/src/pages/mcq-exam.html?${qParams.toString()}`;
-      const waMsg = `📝 *Online Proctored Exam Announcement*\n🏛️ *Institute:* ${coachingName}\n📚 *Exam:* ${examTitle}\n⏱️ *Duration:* ${duration} Minutes\n📱 *Device:* 100% Mobile & PC Friendly\n\n👉 *Start Exam Here:* ${shareUrl}\n\n⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active.`;
+      let deviceLine = "📱 *Device:* 100% Mobile & PC Friendly";
+      let instructionsLine = "⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active.";
+      if (strictSafeBrowser || blockMobile) {
+        const parts = [];
+        if (strictSafeBrowser) parts.push("Safe Exam Browser Compulsory");
+        if (blockMobile) parts.push("Laptop/PC Only (Mobile Blocked)");
+        deviceLine = `🔒 *Security Mode:* Strict Mode Exam (${parts.join(" + ")})`;
+        instructionsLine = blockMobile
+          ? "⚠️ *Instructions:* Open on a Windows/Mac Laptop or Desktop inside Safe Exam Browser (Mobile & normal browsers are blocked)."
+          : "⚠️ *Instructions:* Open inside Safe Exam Browser (SEB), enter your Name & Roll Number to start.";
+      }
+      const waMsg = `📝 *Online Proctored Exam Announcement*\n🏛️ *Institute:* ${coachingName}\n📚 *Exam:* ${examTitle}\n⏱️ *Duration:* ${duration} Minutes\n${deviceLine}\n\n👉 *Start Exam Here:* ${shareUrl}\n\n${instructionsLine}`;
       waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(waMsg)}`;
 
       if (shareableInput) shareableInput.value = shareUrl;

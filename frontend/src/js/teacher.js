@@ -99,9 +99,15 @@
 
   async function loadExams() {
     const list = await P.apiFetch("/teacher/exams");
-    document.getElementById("tExamsBody").innerHTML = list.map((ex) => `
+    document.getElementById("tExamsBody").innerHTML = list.map((ex) => {
+      const pc = ex.proctor_config || {};
+      const badges = [
+        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 SEB Strict</span>' : "",
+        pc.block_mobile ? '<span class="portal-badge danger">💻 PC Only</span>' : "",
+      ].filter(Boolean).join(" ");
+      return `
       <tr>
-        <td><strong>${esc(ex.title)}</strong></td>
+        <td><strong>${esc(ex.title)}</strong><br>${badges}</td>
         <td>${esc(ex.exam_mode)} · ${esc(ex.exam_type)}</td>
         <td>${ex.duration_minutes} mins</td>
         <td><span class="portal-badge ${ex.status === "LIVE" ? "ok" : ""}">${esc(ex.status)}</span></td>
@@ -111,7 +117,8 @@
           </button>
         </td>
       </tr>
-    `).join("") || '<tr><td colspan="5" class="muted">No exams found.</td></tr>';
+    `;
+    }).join("") || '<tr><td colspan="5" class="muted">No exams found.</td></tr>';
 
     document.querySelectorAll("[data-t-pub]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -210,6 +217,21 @@
       loadQuestions();
     });
 
+    document.getElementById("tPresetNormalBtn")?.addEventListener("click", () => {
+      const f = document.getElementById("tExamForm");
+      if (!f) return;
+      if (f.strict_safe_browser) f.strict_safe_browser.checked = false;
+      if (f.block_mobile) f.block_mobile.checked = false;
+      P.showToast("Normal Mode selected: Mobile + Laptop allowed.", "info");
+    });
+    document.getElementById("tPresetStrictBtn")?.addEventListener("click", () => {
+      const f = document.getElementById("tExamForm");
+      if (!f) return;
+      if (f.strict_safe_browser) f.strict_safe_browser.checked = true;
+      if (f.block_mobile) f.block_mobile.checked = true;
+      P.showToast("Strict Mode selected: SEB Compulsory + Mobile Blocked.", "warning");
+    });
+
     document.getElementById("tExamForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
@@ -224,6 +246,13 @@
           passing_marks: Number(f.passing_marks.value || 0),
           negative_marking: Number(f.negative_marking.value || 0),
           status: f.status.value,
+          proctor_config: {
+            webcam: Boolean(f.proctor_webcam?.checked),
+            fullscreen: Boolean(f.proctor_fullscreen?.checked),
+            tab_switch: Boolean(f.proctor_fullscreen?.checked),
+            strict_safe_browser: Boolean(f.strict_safe_browser?.checked),
+            block_mobile: Boolean(f.block_mobile?.checked),
+          },
         }),
       });
       f.reset();

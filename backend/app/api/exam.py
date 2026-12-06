@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response as FastApiResponse
 from fastapi.concurrency import run_in_threadpool
 import pandas as pd
@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.core.security import (
     create_access_token,
+    enforce_exam_device_and_browser_policy,
     get_subject_institute_id,
     require_admin,
     require_student,
@@ -95,11 +96,20 @@ async def _latest_session(
 
 @router.get("/questions", response_model=list[QuestionOut])
 async def get_questions(
+    request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> list[QuestionOut]:
     exam_id = subject.get("exam_id")
     inst_id = get_subject_institute_id(subject)
+
+    if exam_id:
+        exam_obj = await db.get(Exam, int(exam_id))
+        if exam_obj and exam_obj.proctor_config_json:
+            try:
+                enforce_exam_device_and_browser_policy(request, json.loads(exam_obj.proctor_config_json))
+            except ValueError:
+                pass
 
     questions = []
     if exam_id:
@@ -948,6 +958,17 @@ async def publish_coaching_exam(
     slug = f"{coaching_slug}-{exam_slug}-{unique_suffix}"
     instructions_text = payload.instructions or "Please keep your camera enabled and avoid switching tabs."
 
+    proctor_cfg_dict = {
+        "webcam": True,
+        "fullscreen": True,
+        "tab_switch": True,
+        "multi_face": True,
+        "phone_detection": True,
+        "gaze_tracking": True,
+        "strict_safe_browser": bool(payload.strict_safe_browser),
+        "block_mobile": bool(payload.block_mobile),
+    }
+
     persisted_exam = Exam(
         institute_id=tenant_id,
         slug=slug,
@@ -955,6 +976,7 @@ async def publish_coaching_exam(
         coaching_name=effective_coaching,
         exam_mode="MCQ",
         duration_minutes=payload.duration_minutes,
+        proctor_config_json=json.dumps(proctor_cfg_dict),
         instructions=instructions_text,
         status="LIVE",
         enrollment_mode="OPEN_LINK",
@@ -985,22 +1007,47 @@ async def publish_coaching_exam(
     }
     published_coaching_exams[slug] = exam_data
 
-    query_params = urllib.parse.urlencode({
+    q_dict = {
         "coaching": effective_coaching,
         "exam": payload.exam_title.strip(),
         "duration": payload.duration_minutes,
         "exam_id": slug,
-    })
+    }
+    if payload.strict_safe_browser and payload.block_mobile:
+        q_dict["strict_mode"] = "1"
+    else:
+        if payload.strict_safe_browser:
+            q_dict["strict_seb"] = "1"
+        if payload.block_mobile:
+            q_dict["block_mobile"] = "1"
+
+    query_params = urllib.parse.urlencode(q_dict)
     shareable_url = f"{base_url}/src/pages/mcq-exam.html?{query_params}"
+
+    if payload.strict_safe_browser or payload.block_mobile:
+        policy_parts = []
+        if payload.strict_safe_browser:
+            policy_parts.append("Safe Exam Browser (SEB) Compulsory")
+        if payload.block_mobile:
+            policy_parts.append("Laptop/PC Only (Mobile Blocked)")
+        device_line = f"🔒 *Security Mode:* Strict Mode Exam ({' + '.join(policy_parts)})"
+        instr_line = (
+            "⚠️ *Instructions:* Open link on a Laptop/Desktop using Safe Exam Browser, enter your Name & Roll Number to start. Mobile phones and normal browsers are blocked."
+            if payload.block_mobile
+            else "⚠️ *Instructions:* Open link in Safe Exam Browser, enter your Name & Roll Number to start."
+        )
+    else:
+        device_line = "📱 *Device:* 100% Mobile & PC Friendly"
+        instr_line = "⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active."
 
     whatsapp_text = (
         f"📝 *Online Proctored Exam Announcement*\n"
         f"🏛️ *Institute:* {effective_coaching}\n"
         f"📚 *Exam:* {payload.exam_title.strip()}\n"
         f"⏱️ *Duration:* {payload.duration_minutes} Minutes\n"
-        f"📱 *Device:* 100% Mobile & PC Friendly\n\n"
+        f"{device_line}\n\n"
         f"👉 *Start Exam Here:* {shareable_url}\n\n"
-        f"⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active."
+        f"{instr_line}"
     )
     whatsapp_share_url = f"https://api.whatsapp.com/send?text={urllib.parse.quote(whatsapp_text)}"
 
@@ -1021,6 +1068,12 @@ async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_
     res = await db.execute(select(Exam).where(Exam.slug == slug))
     exam_row = res.scalar_one_or_none()
     if exam_row:
+        proctor_cfg = {}
+        if exam_row.proctor_config_json:
+            try:
+                proctor_cfg = json.loads(exam_row.proctor_config_json)
+            except Exception:
+                proctor_cfg = {}
         return {
             "id": exam_row.id,
             "slug": exam_row.slug,
@@ -1029,6 +1082,7 @@ async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_
             "duration_minutes": exam_row.duration_minutes,
             "instructions": exam_row.instructions,
             "status": exam_row.status,
+            "proctor_config": proctor_cfg,
             "published_at": exam_row.created_at.isoformat() if exam_row.created_at else None,
         }
     data = published_coaching_exams.get(slug)
@@ -1380,6 +1434,7 @@ async def get_student_portal_summary(
 @router.post("/student/exams/{exam_id}/start")
 async def start_student_exam_session(
     exam_id: int,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> dict[str, Any]:
@@ -1395,6 +1450,14 @@ async def start_student_exam_session(
         raise HTTPException(status_code=403, detail=f"Examination is not currently live (status: {exam.status}).")
     if not await _student_can_access_exam(db, student, exam):
         raise HTTPException(status_code=403, detail="You are not assigned to this examination.")
+
+    proctor_cfg: dict[str, Any] = {}
+    if exam.proctor_config_json:
+        try:
+            proctor_cfg = json.loads(exam.proctor_config_json)
+        except Exception:
+            proctor_cfg = {}
+    enforce_exam_device_and_browser_policy(request, proctor_cfg)
 
     now_utc = datetime.now(timezone.utc)
     if exam.starts_at:

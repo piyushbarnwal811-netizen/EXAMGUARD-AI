@@ -67,6 +67,15 @@ class TeacherExamCreate(BaseModel):
     negative_marking: float = Field(default=0.0, ge=0.0)
     randomize_questions: bool = False
     randomize_options: bool = False
+    proctor_config: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "webcam": True,
+            "fullscreen": True,
+            "tab_switch": True,
+            "strict_safe_browser": False,
+            "block_mobile": False,
+        }
+    )
     instructions: str | None = None
     status: str = Field(default="DRAFT", pattern=r"^(DRAFT|SCHEDULED|LIVE|ENDED)$")
     starts_at: datetime | None = None
@@ -408,6 +417,7 @@ async def list_teacher_exams(
             "duration_minutes": ex.duration_minutes,
             "passing_marks": ex.passing_marks,
             "negative_marking": ex.negative_marking,
+            "proctor_config": json.loads(ex.proctor_config_json) if ex.proctor_config_json else {},
             "status": ex.status,
             "results_published": bool(ex.results_published),
             "starts_at": ex.starts_at.isoformat() if ex.starts_at else None,
@@ -452,6 +462,7 @@ async def create_teacher_exam(
         negative_marking=payload.negative_marking,
         randomize_questions=payload.randomize_questions,
         randomize_options=payload.randomize_options,
+        proctor_config_json=json.dumps(payload.proctor_config),
         instructions=payload.instructions,
         status=payload.status,
         starts_at=payload.starts_at,

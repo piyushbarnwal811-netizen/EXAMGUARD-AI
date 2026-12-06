@@ -1,221 +1,244 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Authentication Portal | ExamGuard AI</title>
-    <link rel="stylesheet" href="../css/style.css" />
-    <style>
-      .portal-toggle {
-        display: flex;
-        background: rgba(2, 6, 23, 0.6);
-        padding: 4px;
-        border-radius: 10px;
-        border: 1px solid var(--line);
-        margin-bottom: 24px;
-      }
-      .tab-btn {
-        flex: 1;
-        padding: 10px 16px;
-        background: transparent;
-        border: none;
-        border-radius: 8px;
-        color: var(--muted);
-        font-weight: 700;
-        font-size: 0.88rem;
-        cursor: pointer;
-        transition: all 0.2s ease;
-        box-shadow: none;
-        min-height: 40px;
-      }
-      .tab-btn:hover {
-        color: #fff;
-        background: rgba(255, 255, 255, 0.05);
-        box-shadow: none;
-        transform: none;
-      }
-      .tab-btn.active {
-        background: linear-gradient(135deg, rgba(0, 242, 254, 0.25) 0%, rgba(79, 172, 254, 0.2) 100%);
-        color: var(--accent);
-        border: 1px solid rgba(0, 242, 254, 0.4);
-        box-shadow: 0 0 16px rgba(0, 242, 254, 0.15);
-      }
-      .form-wrapper { display: none; animation: fadeIn 0.3s ease; }
-      .form-wrapper.active { display: block; }
-    </style>
-  </head>
-  <body>
-    <!-- Topbar -->
-    <header class="shell topbar" style="margin-bottom: 0;">
-      <div>
-        <div class="brand">ExamGuard AI</div>
-        <p class="muted">Security &amp; Integrity Verification Gate</p>
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Authentication Portal | ExamGuard AI</title>
+  <link rel="stylesheet" href="../css/style.css" />
+  <style>
+    .portal-toggle {
+      display: flex;
+      background: rgba(2, 6, 23, 0.6);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      margin-bottom: 24px;
+    }
+
+    .tab-btn {
+      flex: 1;
+      padding: 10px 16px;
+      background: transparent;
+      border: none;
+      border-radius: 8px;
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 0.88rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      box-shadow: none;
+      min-height: 40px;
+    }
+
+    .tab-btn:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.05);
+      box-shadow: none;
+      transform: none;
+    }
+
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(0, 242, 254, 0.25) 0%, rgba(79, 172, 254, 0.2) 100%);
+      color: var(--accent);
+      border: 1px solid rgba(0, 242, 254, 0.4);
+      box-shadow: 0 0 16px rgba(0, 242, 254, 0.15);
+    }
+
+    .form-wrapper {
+      display: none;
+      animation: fadeIn 0.3s ease;
+    }
+
+    .form-wrapper.active {
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Topbar -->
+  <header class="shell topbar" style="margin-bottom: 0;">
+    <div>
+      <div class="brand">ExamGuard AI</div>
+      <p class="muted">Security &amp; Integrity Verification Gate</p>
+    </div>
+    <nav class="nav">
+      <a class="button button-secondary" href="../../index.html">← Back to Home</a>
+    </nav>
+  </header>
+
+  <main class="shell auth-shell" style="min-height: calc(100vh - 120px); padding: 40px 16px;">
+    <section class="panel" style="width: min(480px, 100%); margin: 0 auto;">
+      <div class="hero-shield-badge">🛡️ Secure Exam Access</div>
+
+      <!-- Portal Switcher -->
+      <div class="portal-toggle">
+        <button type="button" class="tab-btn active" data-tab="student">🎓 Student Portal</button>
+        <button type="button" class="tab-btn" data-tab="admin">⚙️ Staff &amp; Admin Portal</button>
       </div>
-      <nav class="nav">
-        <a class="button button-secondary" href="../../index.html">← Back to Home</a>
-      </nav>
-    </header>
 
-    <main class="shell auth-shell" style="min-height: calc(100vh - 120px); padding: 40px 16px;">
-      <section class="panel" style="width: min(480px, 100%); margin: 0 auto;">
-        <div class="hero-shield-badge">🛡️ Secure Exam Access</div>
-        
-        <!-- Portal Switcher -->
-        <div class="portal-toggle">
-          <button type="button" class="tab-btn active" data-tab="student">🎓 Student Portal</button>
-          <button type="button" class="tab-btn" data-tab="admin">⚙️ Staff &amp; Admin Portal</button>
+      <!-- Student Form -->
+      <form id="student-form" class="form-wrapper active">
+        <h1>Student Access</h1>
+        <p class="muted" style="margin-bottom: 20px;">
+          Enter your Roll Number and 6-digit PIN. If you received an invitation email, clicking your direct email link
+          starts the exam automatically without manual login.
+        </p>
+
+        <label>
+          Roll Number / Registration ID
+          <input name="roll_no" type="text" placeholder="e.g. ROLL001 or STUDENT-101" required
+            autocomplete="username" />
+        </label>
+        <label>
+          6-Digit Student PIN
+          <input name="pin" type="password" minlength="6" maxlength="6" placeholder="••••••" required
+            autocomplete="current-password" />
+        </label>
+        <button type="submit" class="btn-glow" style="margin-top: 10px;">
+          🔓 Start Verified Exam
+        </button>
+      </form>
+
+      <!-- Admin / Staff / Teacher / Invigilator / Parent Form -->
+      <form id="admin-form" class="form-wrapper">
+        <h1>Staff &amp; Institute Sign In</h1>
+        <p class="muted" style="margin-bottom: 20px;">
+          Sign in with your assigned <strong>Super Admin</strong>, <strong>Institute Admin</strong>,
+          <strong>Teacher</strong>, <strong>Invigilator</strong>, or <strong>Parent</strong> credentials. Your role
+          determines your portal automatically.
+        </p>
+
+        <label>
+          Email or Coaching Login ID
+          <input name="username" type="text" value="" placeholder="Email ID or Coaching Username" required
+            autocomplete="username" />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" value="" placeholder="••••••••" required
+            autocomplete="current-password" />
+        </label>
+        <label id="mfaInputWrap" style="display: none;">
+          6-Digit Authenticator Code (MFA)
+          <input name="mfa_code" type="text" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
+        </label>
+
+        <button type="submit" class="btn-glow" style="width: 100%; margin-top: 10px; padding: 13px;">
+          Sign In to My Portal
+        </button>
+        <div style="margin-top: 12px; text-align: right;">
+          <button type="button" id="forgotPasswordBtn" class="button-secondary btn-sm"
+            style="padding: 6px 12px; font-size: 0.8rem;">Forgot Password?</button>
         </div>
-
-        <!-- Student Form -->
-        <form id="student-form" class="form-wrapper active">
-          <h1>Student Access</h1>
-          <p class="muted" style="margin-bottom: 20px;">
-            Enter your Roll Number and 6-digit PIN. If you received an invitation email, clicking your direct email link starts the exam automatically without manual login.
-          </p>
-
-          <label>
-            Roll Number / Registration ID
-            <input name="roll_no" type="text" placeholder="e.g. ROLL001 or STUDENT-101" required autocomplete="username" />
-          </label>
-          <label>
-            6-Digit Student PIN
-            <input name="pin" type="password" minlength="6" maxlength="6" placeholder="••••••" required autocomplete="current-password" />
-          </label>
-          <button type="submit" class="btn-glow" style="margin-top: 10px;">
-            🔓 Start Verified Exam
-          </button>
-        </form>
-
-        <!-- Admin / Staff / Teacher / Invigilator / Parent Form -->
-        <form id="admin-form" class="form-wrapper">
-          <h1>Staff &amp; Institute Sign In</h1>
-          <p class="muted" style="margin-bottom: 20px;">
-            Sign in with your assigned <strong>Super Admin</strong>, <strong>Institute Admin</strong>, <strong>Teacher</strong>, <strong>Invigilator</strong>, or <strong>Parent</strong> credentials. Your role determines your portal automatically.
-          </p>
-
-          <label>
-            Email or Coaching Login ID
-            <input name="username" type="text" value="" placeholder="Email ID or Coaching Username" required autocomplete="username" />
-          </label>
-          <label>
-            Password
-            <input name="password" type="password" value="" placeholder="••••••••" required autocomplete="current-password" />
-          </label>
-          <label id="mfaInputWrap" style="display: none;">
-            6-Digit Authenticator Code (MFA)
-            <input name="mfa_code" type="text" maxlength="6" placeholder="123456" autocomplete="one-time-code" />
-          </label>
-          
-          <button type="submit" class="btn-glow" style="width: 100%; margin-top: 10px; padding: 13px;">
-            Sign In to My Portal
-          </button>
-          <div style="margin-top: 12px; text-align: right;">
-            <button type="button" id="forgotPasswordBtn" class="button-secondary btn-sm" style="padding: 6px 12px; font-size: 0.8rem;">Forgot Password?</button>
-          </div>
-        </form>
+      </form>
 
         <p class="status" data-status style="margin-top: 20px;">Waiting for credentials verification.</p>
       </section>
+      <div id="publicRatingsShowcase" style="width: min(760px, 100%); margin: 18px auto 0;"></div>
     </main>
 
-    <!-- Forgot Password Modal -->
-    <div class="portal-modal-backdrop" id="forgotPasswordModal">
-      <div class="portal-modal">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0;">Reset Account Password</h3>
-          <button type="button" class="button-secondary btn-sm" id="closeForgotModal">Close</button>
-        </div>
-        <p class="muted" style="font-size:0.85rem;">Enter your registered email address to request a password reset token.</p>
-        <form id="forgotPasswordForm">
-          <label>
-            Registered Email
-            <input type="email" name="email" required placeholder="you@institute.com" />
-          </label>
-          <button type="submit" class="button" style="width:100%; margin-top:10px;">Send Reset Instructions</button>
-        </form>
-        <p class="status" id="forgotModalStatus" style="margin-top:12px;"></p>
+  <!-- Forgot Password Modal -->
+  <div class="portal-modal-backdrop" id="forgotPasswordModal">
+    <div class="portal-modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Reset Account Password</h3>
+        <button type="button" class="button-secondary btn-sm" id="closeForgotModal">Close</button>
       </div>
+      <p class="muted" style="font-size:0.85rem;">Enter your registered email address to request a password reset token.
+      </p>
+      <form id="forgotPasswordForm">
+        <label>
+          Registered Email
+          <input type="email" name="email" required placeholder="you@institute.com" />
+        </label>
+        <button type="submit" class="button" style="width:100%; margin-top:10px;">Send Reset Instructions</button>
+      </form>
+      <p class="status" id="forgotModalStatus" style="margin-top:12px;"></p>
     </div>
+  </div>
 
-    <!-- Reset Password Token Modal -->
-    <div class="portal-modal-backdrop" id="resetPasswordModal">
-      <div class="portal-modal">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0;">Set New Password</h3>
-          <button type="button" class="button-secondary btn-sm" id="closeResetModal">Close</button>
-        </div>
-        <form id="resetPasswordForm">
-          <label>
-            Reset Token
-            <input type="text" name="token" id="resetTokenInput" required />
-          </label>
-          <label>
-            New Password (min 6 chars)
-            <input type="password" name="new_password" minlength="6" required />
-          </label>
-          <button type="submit" class="button" style="width:100%; margin-top:10px;">Update Password</button>
-        </form>
-        <p class="status" id="resetModalStatus" style="margin-top:12px;"></p>
+  <!-- Reset Password Token Modal -->
+  <div class="portal-modal-backdrop" id="resetPasswordModal">
+    <div class="portal-modal">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Set New Password</h3>
+        <button type="button" class="button-secondary btn-sm" id="closeResetModal">Close</button>
       </div>
+      <form id="resetPasswordForm">
+        <label>
+          Reset Token
+          <input type="text" name="token" id="resetTokenInput" required />
+        </label>
+        <label>
+          New Password (min 6 chars)
+          <input type="password" name="new_password" minlength="6" required />
+        </label>
+        <button type="submit" class="button" style="width:100%; margin-top:10px;">Update Password</button>
+      </form>
+      <p class="status" id="resetModalStatus" style="margin-top:12px;"></p>
     </div>
+  </div>
 
-    <script src="../js/portal_shell.js"></script>
-    <script src="../js/main.js"></script>
-    <script>
-      (function () {
-        const params = new URLSearchParams(window.location.search);
-        const tab = params.get("tab") || (params.get("role") === "admin" ? "admin" : null);
-        if (tab) {
-          const btn = document.querySelector(`.tab-btn[data-tab="${tab}"]`);
-          if (btn) btn.click();
+  <script src="../js/portal_shell.js"></script>
+  <script src="../js/main.js"></script>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab") || (params.get("role") === "admin" ? "admin" : null);
+      if (tab) {
+        const btn = document.querySelector(`.tab-btn[data-tab="${tab}"]`);
+        if (btn) btn.click();
+      }
+      const resetTok = params.get("reset_token");
+      const resetModal = document.getElementById("resetPasswordModal");
+      if (resetTok && resetModal) {
+        const inp = document.getElementById("resetTokenInput");
+        if (inp) inp.value = resetTok;
+        resetModal.classList.add("open");
+      }
+      document.getElementById("forgotPasswordBtn")?.addEventListener("click", () => {
+        document.getElementById("forgotPasswordModal")?.classList.add("open");
+      });
+      document.getElementById("closeForgotModal")?.addEventListener("click", () => {
+        document.getElementById("forgotPasswordModal")?.classList.remove("open");
+      });
+      document.getElementById("closeResetModal")?.addEventListener("click", () => {
+        document.getElementById("resetPasswordModal")?.classList.remove("open");
+      });
+      document.getElementById("forgotPasswordForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const st = document.getElementById("forgotModalStatus");
+        const email = e.currentTarget.email.value.trim();
+        try {
+          const res = await window.ExamGuardPortal.apiFetch("/auth/forgot-password", {
+            method: "POST",
+            body: JSON.stringify({ email }),
+          });
+          st.textContent = res.message + (res.status === "smtp_not_configured" ? " (Note: SMTP email delivery is not configured on this server.)" : "");
+        } catch (err) {
+          st.textContent = err.message;
         }
-        const resetTok = params.get("reset_token");
-        const resetModal = document.getElementById("resetPasswordModal");
-        if (resetTok && resetModal) {
-          const inp = document.getElementById("resetTokenInput");
-          if (inp) inp.value = resetTok;
-          resetModal.classList.add("open");
+      });
+      document.getElementById("resetPasswordForm")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const st = document.getElementById("resetModalStatus");
+        try {
+          await window.ExamGuardPortal.apiFetch("/auth/reset-password", {
+            method: "POST",
+            body: JSON.stringify({
+              token: e.currentTarget.token.value.trim(),
+              new_password: e.currentTarget.new_password.value,
+            }),
+          });
+          st.textContent = "Password reset successful. You may sign in now.";
+        } catch (err) {
+          st.textContent = err.message;
         }
-        document.getElementById("forgotPasswordBtn")?.addEventListener("click", () => {
-          document.getElementById("forgotPasswordModal")?.classList.add("open");
-        });
-        document.getElementById("closeForgotModal")?.addEventListener("click", () => {
-          document.getElementById("forgotPasswordModal")?.classList.remove("open");
-        });
-        document.getElementById("closeResetModal")?.addEventListener("click", () => {
-          document.getElementById("resetPasswordModal")?.classList.remove("open");
-        });
-        document.getElementById("forgotPasswordForm")?.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const st = document.getElementById("forgotModalStatus");
-          const email = e.currentTarget.email.value.trim();
-          try {
-            const res = await window.ExamGuardPortal.apiFetch("/auth/forgot-password", {
-              method: "POST",
-              body: JSON.stringify({ email }),
-            });
-            st.textContent = res.message + (res.status === "smtp_not_configured" ? " (Note: SMTP email delivery is not configured on this server.)" : "");
-          } catch (err) {
-            st.textContent = err.message;
-          }
-        });
-        document.getElementById("resetPasswordForm")?.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const st = document.getElementById("resetModalStatus");
-          try {
-            await window.ExamGuardPortal.apiFetch("/auth/reset-password", {
-              method: "POST",
-              body: JSON.stringify({
-                token: e.currentTarget.token.value.trim(),
-                new_password: e.currentTarget.new_password.value,
-              }),
-            });
-            st.textContent = "Password reset successful. You may sign in now.";
-          } catch (err) {
-            st.textContent = err.message;
-          }
-        });
-      })();
-    </script>
-  </body>
+      });
+    })();
+  </script>
+</body>
+
 </html>

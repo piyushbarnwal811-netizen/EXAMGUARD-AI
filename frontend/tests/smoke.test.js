@@ -199,3 +199,46 @@ test("six role-based portals and routing helpers are wired and built", () => {
   assert.match(studentDash, /student_portal\.js/);
   assert.match(portalShell, /ExamGuardPortal/);
 });
+
+test("strict safe browser and mobile block options are wired across builders and runners", () => {
+  const adminHtml = read("src/pages/admin.html");
+  const teacherHtml = read("src/pages/teacher.html");
+  const tracking = read("src/js/tracking.js");
+  const studentPortal = read("src/js/student_portal.js");
+  const mcqHtml = read("src/pages/mcq-exam.html");
+  const examHtml = read("src/pages/exam.html");
+
+  assert.match(adminHtml, /strict_safe_browser/);
+  assert.match(adminHtml, /block_mobile/);
+  assert.match(adminHtml, /pubStrictSeb/);
+  assert.match(adminHtml, /pubBlockMobile/);
+  assert.match(adminHtml, /pubModeNormalBtn/);
+  assert.match(adminHtml, /pubModeStrictBtn/);
+  assert.match(adminHtml, /sendInvitesStrictMode/);
+  assert.match(teacherHtml, /strict_safe_browser/);
+  assert.match(teacherHtml, /block_mobile/);
+  assert.match(teacherHtml, /tPresetStrictBtn/);
+  assert.match(tracking, /cfg\.block_mobile === true/);
+  assert.match(studentPortal, /strict_safe_browser/);
+  assert.match(studentPortal, /block_mobile/);
+  assert.match(mcqHtml, /showStrictSebBlockingOverlay/);
+  assert.match(mcqHtml, /strict_mode/);
+  assert.match(examHtml, /strictSebRequired/);
+  const studentExamHtml = read("src/pages/student-exam.html");
+  assert.match(studentExamHtml, /strictModeRequired/);
+});
+
+test("platform rating prompt for owners/teachers and public ratings view are wired", () => {
+  const portalShell = read("src/js/portal_shell.js");
+  const mainJs = read("src/js/main.js");
+  const loginHtml = read("src/pages/login.html");
+  const indexHtml = read("index.html");
+
+  assert.match(portalShell, /\/ratings\/public/);
+  assert.match(portalShell, /\/ratings\/me/);
+  assert.match(portalShell, /egRatePlatformModal/);
+  assert.match(portalShell, /egPublicReviewsModal/);
+  assert.match(mainJs, /checkAndPromptRating/);
+  assert.match(loginHtml, /publicRatingsShowcase/);
+  assert.match(indexHtml, /publicRatingsShowcase/);
+});

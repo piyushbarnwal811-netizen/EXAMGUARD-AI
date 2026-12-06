@@ -264,6 +264,13 @@
               <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_options" style="width:auto;" /> Randomize Options</label>
               <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_webcam" checked style="width:auto;" /> Webcam Proctoring</label>
               <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_fullscreen" checked style="width:auto;" /> Fullscreen Lockdown</label>
+              <div style="grid-column: 1 / -1; display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:rgba(2,6,23,0.45); padding:8px 12px; border-radius:8px; border:1px solid var(--line);">
+                <span style="font-size:0.78rem; color:var(--muted); font-weight:700;">Quick Mode:</span>
+                <button type="button" class="button-secondary btn-sm" id="instPresetNormalBtn">🟢 Normal Mode (Mobile + PC)</button>
+                <button type="button" class="button-secondary btn-sm" id="instPresetStrictBtn" style="border-color:rgba(251,191,36,0.45); color:#fbbf24;">🔒 Strict Mode Exam (SEB + No Mobile)</button>
+              </div>
+              <label style="display:flex; align-items:center; gap:6px; color:#fbbf24;"><input type="checkbox" name="strict_safe_browser" id="instStrictSebChk" style="width:auto;" /> 🔒 Strict Mode (Safe Browser Compulsory)</label>
+              <label style="display:flex; align-items:center; gap:6px; color:#f87171;"><input type="checkbox" name="block_mobile" id="instBlockMobileChk" style="width:auto;" /> 🚫📱 Block Mobile (Desktop/Laptop Only)</label>
               <div style="grid-column: 1 / -1;"><button type="submit" class="button">Save &amp; Schedule Exam</button></div>
             </form>
           </div>
@@ -345,6 +352,11 @@
                 <label class="check-row" style="background: rgba(0, 242, 254, 0.05); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(0, 242, 254, 0.2);">
                   <input id="sendInvitesOnUpload" type="checkbox" checked />
                   <span><strong>Automatically send invite emails immediately after import</strong> <span class="muted">(Emails sent with secure one-time exam link)</span></span>
+                </label>
+
+                <label class="check-row" style="background: rgba(245, 158, 11, 0.08); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.35);">
+                  <input id="sendInvitesStrictMode" type="checkbox" />
+                  <span><strong style="color:#fbbf24;">🔒 Strict Mode Exam Link (SEB Compulsory + Mobile Blocked)</strong> <span class="muted">(Leave unchecked for Normal Mode where Mobile &amp; PC both work with all proctoring features)</span></span>
                 </label>
 
                 <div class="actions" style="margin-top: 12px;">
@@ -805,6 +817,26 @@
                   <span style="font-size:0.8rem;font-weight:700;color:var(--muted);">Total Marks (Optional)</span>
                   <input type="number" id="pubTotalMarks" placeholder="e.g. 100" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
                 </label>
+              </div>
+
+              <div style="background:rgba(2,6,23,0.55);padding:12px;border-radius:10px;border:1px solid var(--line);display:grid;gap:10px;">
+                <div style="font-size:0.78rem;font-weight:700;color:var(--ink);">Exam Mode Selection (Choose before generating link):</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                  <button type="button" id="pubModeNormalBtn" style="padding:10px 8px;border-radius:8px;border:2px solid #00e676;background:rgba(0,230,118,0.14);color:#ecfdf5;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
+                    🟢 Normal Mode<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">Mobile + PC/Laptop (All Features)</span>
+                  </button>
+                  <button type="button" id="pubModeStrictBtn" style="padding:10px 8px;border-radius:8px;border:1px solid rgba(251,191,36,0.4);background:rgba(15,23,42,0.7);color:#fbbf24;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
+                    🔒 Strict Mode Exam<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">SEB Compulsory + Mobile Blocked</span>
+                  </button>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:4px;border-top:1px dashed rgba(148,163,184,0.2);">
+                  <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#fbbf24;cursor:pointer;">
+                    <input type="checkbox" id="pubStrictSeb" style="width:auto;" /> 🔒 SEB Compulsory
+                  </label>
+                  <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#f87171;cursor:pointer;">
+                    <input type="checkbox" id="pubBlockMobile" style="width:auto;" /> 🚫📱 Block Mobile (PC Only)
+                  </label>
+                </div>
               </div>
 
               <div style="background:rgba(0,242,254,0.06);border:1px solid rgba(0,242,254,0.2);border-radius:8px;padding:12px;font-size:0.75rem;color:#cbd5e1;line-height:1.4;">

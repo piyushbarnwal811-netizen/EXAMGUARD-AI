@@ -130,6 +130,8 @@ class ExamManagePayload(BaseModel):
             "multi_face": True,
             "phone_detection": True,
             "gaze_tracking": True,
+            "strict_safe_browser": False,
+            "block_mobile": False,
         }
     )
     instructions: str | None = None

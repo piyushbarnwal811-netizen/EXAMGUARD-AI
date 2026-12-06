@@ -393,10 +393,26 @@
   const dlExe = document.getElementById("gateDownloadExe");
   if(dlExe) dlExe.href = API+"/download/safe-browser";
   function isSEB(){ return /SEB|SafeExamBrowser/i.test(navigator.userAgent) || !!window.SafeExamBrowser; }
+  let examProctorCfg = {};
+  try {
+    examProctorCfg = JSON.parse(localStorage.getItem("examguard_proctor_config") || "{}") || {};
+  } catch (_) {
+    examProctorCfg = {};
+  }
+  const strictSebRequired = examProctorCfg.strict_safe_browser === true;
+  if (examProctorCfg.block_mobile === true) {
+    window.ExamGuardTracking?.blockMobileExam?.("coding_strict_gate");
+  }
   const hasToken = !!token;
-  if(hasToken && !isSEB()){
+  if((hasToken || strictSebRequired) && !isSEB()){
     gate.style.display="flex";
-    msg.textContent="This assessment requires Safe Exam Browser. Download the configuration and launcher below to begin.";
+    msg.textContent = strictSebRequired
+      ? "Strict Mode is enabled: Safe Exam Browser is compulsory for this assessment."
+      : "This assessment requires Safe Exam Browser. Download the configuration and launcher below to begin.";
+    const continueBtn = document.getElementById("gateContinue");
+    if (continueBtn && strictSebRequired) {
+      continueBtn.style.display = "none";
+    }
   } else if(hasToken && isSEB()){
     gate.style.display="none";
   }

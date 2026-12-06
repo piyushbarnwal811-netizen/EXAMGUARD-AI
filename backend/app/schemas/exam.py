@@ -148,6 +148,8 @@ class PublishCoachingExamRequest(BaseModel):
     duration_minutes: int = Field(default=60, ge=5, le=360)
     instructions: str | None = Field(default=None, max_length=2000)
     total_marks: int | None = Field(default=None)
+    strict_safe_browser: bool = Field(default=False)
+    block_mobile: bool = Field(default=False)
 
 
 class PublishCoachingExamResponse(BaseModel):

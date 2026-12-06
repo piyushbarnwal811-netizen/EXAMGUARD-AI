@@ -282,3 +282,272 @@ def test_teacher_invigilator_student_parent_rbac_and_isolation(client: TestClien
     # Institute Admin Dashboard & Notifications work cleanly
     assert client.get("/api/admin/dashboard", headers=ia_h).status_code == 200
     assert client.get("/api/notifications", headers=stu_a_h).status_code == 200
+
+
+def test_strict_safe_browser_and_mobile_block_policies(client: TestClient):
+    ia = _login(client, "targettopper", "topper123")
+    ia_h = {"Authorization": f"Bearer {ia['access_token']}"}
+
+    # Create student for portal test
+    stu = client.post(
+        "/api/admin/students",
+        headers=ia_h,
+        json={"roll_no": "STRICT01", "name": "Strict Candidate", "email": "strict01@example.com"},
+    ).json()
+    stu_tok = client.post("/api/auth/student-login", json={"roll_no": "STRICT01", "pin": stu["generated_pin"]}).json()["access_token"]
+    stu_h = {"Authorization": f"Bearer {stu_tok}"}
+
+    # Exam 1: Both Strict Safe Browser Compulsory AND Block Mobile ON
+    strict_ex = client.post(
+        "/api/admin/exams",
+        headers=ia_h,
+        json={
+            "title": "Board Final Strict Exam",
+            "exam_mode": "MCQ",
+            "status": "LIVE",
+            "proctor_config": {
+                "webcam": True,
+                "fullscreen": True,
+                "strict_safe_browser": True,
+                "block_mobile": True,
+            },
+        },
+    ).json()
+
+    # Exam 2: Standard mode (both flags False - works on mobile & standard browser)
+    std_ex = client.post(
+        "/api/admin/exams",
+        headers=ia_h,
+        json={
+            "title": "Standard Mobile Friendly Mock",
+            "exam_mode": "MCQ",
+            "status": "LIVE",
+            "proctor_config": {
+                "webcam": True,
+                "fullscreen": True,
+                "strict_safe_browser": False,
+                "block_mobile": False,
+            },
+        },
+    ).json()
+
+    mobile_ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Mobile Safari/537.36"
+    chrome_desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36"
+    seb_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SEB/3.7.0 SafeExamBrowser"
+
+    # 1. Mobile blocked on strict exam
+    m_res = client.post(
+        f"/api/exam/student/exams/{strict_ex['id']}/start",
+        headers={**stu_h, "User-Agent": mobile_ua},
+    )
+    assert m_res.status_code == 403
+    assert "MOBILE_BLOCKED" in m_res.json()["detail"]
+
+    # 2. Normal desktop Chrome blocked on strict SEB exam
+    d_res = client.post(
+        f"/api/exam/student/exams/{strict_ex['id']}/start",
+        headers={**stu_h, "User-Agent": chrome_desktop_ua},
+    )
+    assert d_res.status_code == 403
+    assert "STRICT_SEB_REQUIRED" in d_res.json()["detail"]
+
+    # 3. Safe Exam Browser succeeds on strict exam (and /questions enforces SEB too)
+    seb_res = client.post(
+        f"/api/exam/student/exams/{strict_ex['id']}/start",
+        headers={**stu_h, "User-Agent": seb_ua},
+    )
+    assert seb_res.status_code == 200
+    seb_exam_tok = seb_res.json()["access_token"]
+    assert client.get(
+        "/api/exam/questions",
+        headers={"Authorization": f"Bearer {seb_exam_tok}", "User-Agent": chrome_desktop_ua},
+    ).status_code == 403
+    assert client.get(
+        "/api/exam/questions",
+        headers={"Authorization": f"Bearer {seb_exam_tok}", "User-Agent": seb_ua},
+    ).status_code == 200
+
+    # 4. Standard exam works on Mobile & Desktop Chrome
+    assert client.post(
+        f"/api/exam/student/exams/{std_ex['id']}/start",
+        headers={**stu_h, "User-Agent": mobile_ua},
+    ).status_code == 200
+
+    # 5. Quick Publish Coaching Exam persists & exposes strict_safe_browser + block_mobile
+    pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=ia_h,
+        json={
+            "coaching_name": "Target Topper Classes",
+            "exam_title": "Strict Quick Test",
+            "duration_minutes": 45,
+            "strict_safe_browser": True,
+            "block_mobile": True,
+        },
+    ).json()
+    meta = client.get(f"/api/exam/coaching-exam/{pub['slug']}").json()
+    assert meta["proctor_config"]["strict_safe_browser"] is True
+    assert meta["proctor_config"]["block_mobile"] is True
+
+    # Open link onboarding enforces mobile block
+    onb_mobile = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        headers={"User-Agent": mobile_ua},
+        json={"name": "Mob User", "roll_no": "MOB999", "coaching_name": "Target Topper Classes", "exam_id": pub["slug"]},
+    )
+    assert onb_mobile.status_code == 403
+    assert "MOBILE_BLOCKED" in onb_mobile.json()["detail"]
+
+    # 6. Shareable URL & WhatsApp copy reflect Strict Mode vs Normal Mode cleanly
+    import urllib.parse
+    assert "strict_mode=1" in pub["shareable_url"]
+    wa_strict_decoded = urllib.parse.unquote(pub["whatsapp_share_url"])
+    assert "Strict Mode Exam" in wa_strict_decoded
+    assert "Mobile Blocked" in wa_strict_decoded
+
+    pub_normal = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=ia_h,
+        json={
+            "coaching_name": "Target Topper Classes",
+            "exam_title": "Normal Friendly Test",
+            "duration_minutes": 45,
+            "strict_safe_browser": False,
+            "block_mobile": False,
+        },
+    ).json()
+    assert "strict_mode=1" not in pub_normal["shareable_url"]
+    wa_normal_decoded = urllib.parse.unquote(pub_normal["whatsapp_share_url"])
+    assert "100% Mobile & PC Friendly" in wa_normal_decoded
+
+
+def test_email_invite_strict_mode_link_generation(client: TestClient, monkeypatch):
+    from app.services.invite_service import build_exam_invite_link, build_invite_email_body, build_invite_email_html
+    from datetime import datetime, timezone
+
+    normal_link = build_exam_invite_link("tokABC")
+    strict_link = build_exam_invite_link("tokABC", strict_mode=True)
+    assert "token=tokABC" in normal_link
+    assert "strict_mode=1" not in normal_link
+    assert strict_link.endswith("token=tokABC&strict_mode=1")
+
+    exp = datetime.now(timezone.utc)
+    strict_body = build_invite_email_body("Riya", strict_link, exp, strict_mode=True)
+    strict_html = build_invite_email_html("Riya", strict_link, exp, strict_mode=True)
+    assert "STRICT MODE EXAM" in strict_body
+    assert "Strict Mode Exam Policy" in strict_html
+
+    ia_tok = _login(client, "targettopper", "topper123")["access_token"]
+    ia_h = {"Authorization": f"Bearer {ia_tok}"}
+
+    csv_bytes = b"roll_no,name,email\nINV101,Amit Verma,amit.inv@example.com\n"
+    imp = client.post(
+        "/api/admin/import-students",
+        headers=ia_h,
+        files={"file": ("students.csv", csv_bytes, "text/csv")},
+        data={"send_invites": "false"},
+    )
+    assert imp.status_code == 200
+    stus = client.get("/api/admin/students", headers=ia_h).json()
+    stu_id = next(s["id"] for s in stus if s["roll_no"] == "INV101")
+
+    sent_links = []
+    import app.api.admin as admin_mod
+    monkeypatch.setattr(admin_mod, "validate_email_settings", lambda: None)
+    monkeypatch.setattr(
+        admin_mod,
+        "send_exam_invite_email",
+        lambda to_email, student_name, invite_link, expires_at, strict_mode=False: sent_links.append(
+            (invite_link, strict_mode)
+        ),
+    )
+
+    r_strict = client.post(f"/api/admin/students/{stu_id}/resend-invite?strict_mode=true", headers=ia_h)
+    assert r_strict.status_code == 200
+    assert "strict_mode=1" in r_strict.json()["invite_link"]
+
+    r_normal = client.post(f"/api/admin/students/{stu_id}/resend-invite", headers=ia_h)
+    assert r_normal.status_code == 200
+    assert "strict_mode=1" not in r_normal.json()["invite_link"]
+    assert sent_links[-2][1] is True and "strict_mode=1" in sent_links[-2][0]
+    assert sent_links[-1][1] is False and "strict_mode=1" not in sent_links[-1][0]
+
+
+def test_platform_ratings_role_gating_and_public_visibility(client: TestClient):
+    ia = _login(client, "targettopper", "topper123")
+    ia_h = {"Authorization": f"Bearer {ia['access_token']}"}
+
+    # 1. Institute Owner sees rating prompt before rating
+    me_before = client.get("/api/ratings/me", headers=ia_h).json()
+    assert me_before["can_rate"] is True
+    assert me_before["should_prompt"] is True
+    assert me_before["has_rated"] is False
+
+    # 2. Institute Owner submits rating (and updates it without duplicating rows)
+    post1 = client.post(
+        "/api/ratings",
+        headers=ia_h,
+        json={"rating": 5, "review_text": "Excellent anti-cheating AI and easy WhatsApp link share!"},
+    )
+    assert post1.status_code == 200
+    assert post1.json()["my_rating"]["rater_role"] == "INSTITUTE_OWNER"
+
+    me_after = client.get("/api/ratings/me", headers=ia_h).json()
+    assert me_after["should_prompt"] is False
+    assert me_after["has_rated"] is True
+
+    post_upd = client.post(
+        "/api/ratings",
+        headers=ia_h,
+        json={"rating": 4, "review_text": "Updated review: works smoothly on both PC and mobile."},
+    )
+    assert post_upd.status_code == 200
+    assert post_upd.json()["summary"]["total_reviews"] == 1
+
+    # 3. Create Teacher, Invigilator & Student to verify role gating
+    client.post(
+        "/api/admin/staff",
+        headers=ia_h,
+        json={"full_name": "Rating Teacher", "email": "rate.teacher@example.com", "password": "pass1234", "role": "TEACHER"},
+    )
+    client.post(
+        "/api/admin/staff",
+        headers=ia_h,
+        json={"full_name": "Rating Invig", "email": "rate.invig@example.com", "password": "pass1234", "role": "INVIGILATOR"},
+    )
+    t_h = {"Authorization": f"Bearer {_login(client, 'rate.teacher@example.com', 'pass1234')['access_token']}"}
+    inv_h = {"Authorization": f"Bearer {_login(client, 'rate.invig@example.com', 'pass1234')['access_token']}"}
+
+    t_me = client.get("/api/ratings/me", headers=t_h).json()
+    assert t_me["can_rate"] is True and t_me["should_prompt"] is True
+    t_post = client.post("/api/ratings", headers=t_h, json={"rating": 5, "review_text": "Great question bank & analytics!"})
+    assert t_post.status_code == 200
+    assert t_post.json()["my_rating"]["rater_role"] == "TEACHER"
+
+    # Invigilator cannot rate
+    inv_me = client.get("/api/ratings/me", headers=inv_h).json()
+    assert inv_me["can_rate"] is False and inv_me["should_prompt"] is False
+    assert client.post("/api/ratings", headers=inv_h, json={"rating": 5}).status_code == 403
+
+    # Student cannot rate
+    stu_res = client.post(
+        "/api/admin/students",
+        headers=ia_h,
+        json={"roll_no": "RATESTU1", "name": "Rate Student", "email": "ratestu1@example.com"},
+    )
+    assert stu_res.status_code in (200, 201)
+    stu_pin = stu_res.json()["generated_pin"]
+    stu_login = client.post("/api/auth/student-login", json={"roll_no": "RATESTU1", "pin": stu_pin}).json()
+    stu_h = {"Authorization": f"Bearer {stu_login['access_token']}"}
+    stu_me = client.get("/api/ratings/me", headers=stu_h).json()
+    assert stu_me["can_rate"] is False and stu_me["should_prompt"] is False
+    assert client.post("/api/ratings", headers=stu_h, json={"rating": 1}).status_code == 403
+
+    # 4. Public ratings endpoint visible to everyone without auth
+    pub = client.get("/api/ratings/public")
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert pub_json["total_reviews"] == 2
+    assert pub_json["average_rating"] == 4.5
+    assert len(pub_json["reviews"]) == 2
+

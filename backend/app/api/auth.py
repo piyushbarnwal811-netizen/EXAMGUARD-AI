@@ -3,6 +3,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import json
 import secrets
 import struct
 import time
@@ -18,6 +19,7 @@ from app.core.geofence import get_client_ip
 from app.core.security import (
     check_rate_limit,
     create_access_token,
+    enforce_exam_device_and_browser_policy,
     get_current_subject,
     hash_secret,
     is_super_admin_subject,
@@ -661,6 +663,13 @@ async def coaching_candidate_onboard(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This exam is invite-only. Please use your registered email invitation link or PIN.",
             )
+        if exam_record and exam_record.proctor_config_json:
+            try:
+                enforce_exam_device_and_browser_policy(
+                    request, json.loads(exam_record.proctor_config_json)
+                )
+            except ValueError:
+                pass
 
     coaching_name_clean = payload.coaching_name.strip()
     resolved_institute_id: int | None = exam_record.institute_id if exam_record else None

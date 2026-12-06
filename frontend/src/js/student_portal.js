@@ -5,14 +5,66 @@
   let portalSummary = null;
   let activeExamTab = "available";
 
+  function isMobileBrowser() {
+    const ua = navigator.userAgent || "";
+    return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua) || (navigator.maxTouchPoints > 1 && Math.min(window.innerWidth, window.innerHeight) <= 820);
+  }
+
+  function isSafeExamBrowser() {
+    return /SEB|SafeExamBrowser/i.test(navigator.userAgent || "") || Boolean(window.SafeExamBrowser) || Boolean(window.seb);
+  }
+
+  function showStrictSebModal(exam) {
+    let modal = document.getElementById("stuStrictSebModal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "stuStrictSebModal";
+      modal.className = "portal-modal-backdrop";
+      document.body.appendChild(modal);
+    }
+    const apiBase = P.resolveApiBase();
+    const token = P.getToken();
+    const sebConfigUrl = `${apiBase}/download/seb-config${token ? "?token=" + encodeURIComponent(token) : ""}`;
+    const sebExeUrl = `${apiBase}/download/safe-browser`;
+    const launchPage = exam.exam_mode === "CODING" ? "exam.html" : "mcq-exam.html";
+    const sebsUrl = `sebs://${window.location.host}/src/pages/${launchPage}?exam_id=${encodeURIComponent(exam.slug || exam.id)}`;
+    modal.innerHTML = `
+      <div class="portal-modal">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <span class="portal-badge warn">🔒 STRICT MODE: SAFE BROWSER REQUIRED</span>
+          <button type="button" class="button-secondary btn-sm" id="stuCloseSebModal">Close</button>
+        </div>
+        <h3 style="margin:6px 0;">${esc(exam.title)}</h3>
+        <p class="muted" style="font-size:0.86rem; line-height:1.5;">
+          This exam has <strong>Strict Safe Exam Browser Mode</strong> enabled. Standard browsers are not permitted. Launch via Safe Exam Browser below:
+        </p>
+        <div style="display:grid; gap:10px; margin-top:14px;">
+          <a href="${esc(sebsUrl)}" class="btn-glow" style="text-align:center; padding:12px; text-decoration:none;">🚀 Open in Safe Exam Browser</a>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <a href="${esc(sebConfigUrl)}" class="button button-secondary btn-sm" style="text-align:center;">⬇️ Config (.seb)</a>
+            <a href="${esc(sebExeUrl)}" class="button button-secondary btn-sm" style="text-align:center;">💻 Safe Browser (.exe)</a>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.classList.add("open");
+    modal.querySelector("#stuCloseSebModal")?.addEventListener("click", () => modal.classList.remove("open"));
+  }
+
   function renderExamCards(list, emptyMsg, allowStart) {
     if (!list || !list.length) {
       return `<p class="muted">${esc(emptyMsg)}</p>`;
     }
-    return list.map((ex) => `
+    return list.map((ex) => {
+      const pc = ex.proctor_config || {};
+      const badges = [
+        pc.strict_safe_browser ? '<span class="portal-badge warn" style="margin-left:6px;">🔒 Safe Browser Compulsory</span>' : "",
+        pc.block_mobile ? '<span class="portal-badge danger" style="margin-left:6px;">🚫📱 Desktop/Laptop Only</span>' : "",
+      ].filter(Boolean).join(" ");
+      return `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; border:1px solid var(--line); border-radius:10px; margin-bottom:10px; flex-wrap:wrap;">
         <div>
-          <strong>${esc(ex.title)}</strong>
+          <strong>${esc(ex.title)}</strong>${badges}
           <div class="muted" style="font-size:0.84rem; margin-top:4px;">
             ${esc(ex.exam_mode)} · ${esc(ex.exam_type || "SCHEDULED")} · ${ex.duration_minutes} mins · Passing: ${ex.passing_marks || 0}
           </div>
@@ -24,17 +76,36 @@
             : `<span class="portal-badge">${esc(ex.status)}</span>`
         }
       </div>
-    `).join("");
+    `;
+    }).join("");
   }
 
   function wireStartButtons(container) {
+    const allExams = []
+      .concat(portalSummary?.exams_available || [])
+      .concat(portalSummary?.exams_ongoing || []);
     container.querySelectorAll("[data-launch-exam]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        const examObj = allExams.find((x) => String(x.id) === String(btn.dataset.launchExam)) || {};
+        const pc = examObj.proctor_config || {};
+        if (pc.block_mobile && isMobileBrowser()) {
+          P.showToast("Desktop / Laptop Only: Mobile aur tablet par yeh exam open nahi ho sakta.", "warning");
+          return;
+        }
+        if (pc.strict_safe_browser && !isSafeExamBrowser()) {
+          showStrictSebModal(examObj);
+          return;
+        }
         try {
           const data = await P.apiFetch(`/exam/student/exams/${btn.dataset.launchExam}/start`, { method: "POST" });
           localStorage.setItem("examguard_token", data.access_token);
           localStorage.setItem("examguard_session_id", String(data.session_id));
           localStorage.setItem("examguard_proctor_config", JSON.stringify(data.proctor_config || {}));
+          localStorage.setItem("examguard_exam_id", data.slug || String(data.exam_id || "exam_default"));
+          if (portalSummary?.student) {
+            if (portalSummary.student.roll_no) localStorage.setItem("examguard_roll_no", portalSummary.student.roll_no);
+            if (portalSummary.student.name) localStorage.setItem("examguard_student_name", portalSummary.student.name);
+          }
           window.location.href = data.launch_url;
         } catch (err) {
           P.showToast(err.message, "warning");

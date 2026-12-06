@@ -84,9 +84,11 @@
       const ua = navigator.userAgent;
       return /SEB|SafeExamBrowser/i.test(ua) || !!window.SafeExamBrowser || !!window.seb;
     }
+    const urlParams = new URLSearchParams(location.search);
+    const strictModeRequired = ["1", "true", "yes"].includes((urlParams.get("strict_mode") || "").toLowerCase());
     const isMobileDevice = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth <= 820;
     window.ExamGuardExamEnvironmentReady = isSEB();
-    if (isMobileDevice) {
+    if (!strictModeRequired && isMobileDevice) {
       window.ExamGuardExamEnvironmentReady = true;
     }
 
@@ -100,7 +102,23 @@
       document.getElementById('examContent').hidden = true;
     }
 
-    if(isSEB() || isMobileDevice){
+    if (strictModeRequired) {
+      localStorage.setItem("examguard_proctor_config", JSON.stringify({ strict_safe_browser: true, block_mobile: true }));
+      const contBtn = document.getElementById('continueNormal');
+      if (contBtn) {
+        contBtn.style.display = 'none';
+        contBtn.disabled = true;
+      }
+      if (isMobileDevice) {
+        showGate('🚫 Strict Mode Exam: Mobile & Tablet devices are BLOCKED. Please open this invite link on a Windows/Mac Laptop or Desktop inside Safe Exam Browser.');
+        const stack = document.querySelector('.seb-action-stack');
+        if (stack) stack.style.display = 'none';
+      } else if (isSEB()) {
+        showExam();
+      } else {
+        showGate('🔒 Strict Mode Exam: Safe Exam Browser (SEB) is COMPULSORY. Normal browsers and mobile phones are blocked.');
+      }
+    } else if(isSEB() || isMobileDevice){
       showExam();
     } else {
       showGate('Safe Exam Browser is required. Please download the config or launch SEB below.');
@@ -109,7 +127,8 @@
     document.getElementById('launchSEB').addEventListener('click', () => {
       if(!token){ alert('Session token missing!'); return; }
       const frontendHost = location.host;
-      const sebUrl = `sebs://${frontendHost}/src/pages/student-exam.html?token=${encodeURIComponent(token)}`;
+      const strictSuffix = strictModeRequired ? '&strict_mode=1' : '';
+      const sebUrl = `sebs://${frontendHost}/src/pages/student-exam.html?token=${encodeURIComponent(token)}${strictSuffix}`;
       window.location.href = sebUrl;
       setTimeout(()=> {
         if(!document.hidden){

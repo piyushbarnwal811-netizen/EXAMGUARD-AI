@@ -99,7 +99,14 @@ function shouldBlockMobileExam() {
   const params = new URLSearchParams(window.location.search);
   if (params.get("force_block_mobile") === "true") return true;
 
-  // Mobile is fully supported for MCQ & Objective proctored exams with Mobile Lockdown
+  try {
+    const cfg = JSON.parse(localStorage.getItem("examguard_proctor_config") || "{}") || {};
+    if (cfg.block_mobile === true) return true;
+  } catch (_err) {
+    // ignore malformed storage
+  }
+
+  // Mobile is supported for standard exams when block_mobile is disabled
   return false;
 }
 

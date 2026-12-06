@@ -122,6 +122,7 @@ class InviteJob:
     name: str
     token: str
     expires_at: datetime
+    strict_mode: bool = False
 
 
 def _ensure_invite_email_configured() -> None:
@@ -190,7 +191,7 @@ def _generated_roll_no(email: str, reserved_roll_numbers: set[str]) -> str:
     return candidate
 
 
-def _queue_invites(students: list[Student]) -> list[InviteJob]:
+def _queue_invites(students: list[Student], strict_mode: bool = False) -> list[InviteJob]:
     settings = get_settings()
     expires_at = datetime.now(timezone.utc) + timedelta(
         hours=settings.EXAM_INVITE_EXPIRE_HOURS
@@ -218,6 +219,7 @@ def _queue_invites(students: list[Student]) -> list[InviteJob]:
                 name=student.name,
                 token=token,
                 expires_at=expires_at,
+                strict_mode=strict_mode,
             )
         )
 
@@ -236,16 +238,26 @@ async def _send_invite_jobs(jobs: list[InviteJob]) -> tuple[int, list[InviteFail
     semaphore = asyncio.Semaphore(2)
 
     async def send_one(job: InviteJob) -> tuple[InviteJob, str | None]:
-        invite_link = build_exam_invite_link(job.token)
+        invite_link = build_exam_invite_link(job.token, strict_mode=job.strict_mode)
         try:
             async with semaphore:
-                await run_in_threadpool(
-                    send_exam_invite_email,
-                    job.email,
-                    job.name,
-                    invite_link,
-                    job.expires_at,
-                )
+                if job.strict_mode:
+                    await run_in_threadpool(
+                        send_exam_invite_email,
+                        job.email,
+                        job.name,
+                        invite_link,
+                        job.expires_at,
+                        True,
+                    )
+                else:
+                    await run_in_threadpool(
+                        send_exam_invite_email,
+                        job.email,
+                        job.name,
+                        invite_link,
+                        job.expires_at,
+                    )
         except Exception as exc:
             return job, str(exc)
         return job, None
@@ -644,6 +656,7 @@ def _build_report_rows(
 async def import_students_sheet(
     file: UploadFile = File(...),
     send_invites: bool = Form(True),
+    strict_mode: bool = Form(False),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_admin),
 ):
@@ -690,7 +703,7 @@ async def import_students_sheet(
             dedup_rows, db, institute_id=tenant_id
         )
 
-        invite_jobs = _queue_invites(students) if send_invites else []
+        invite_jobs = _queue_invites(students, strict_mode=strict_mode) if send_invites else []
 
         try:
             await db.commit()
@@ -768,6 +781,7 @@ async def list_students(
 @router.post("/students/{student_id}/resend-invite", response_model=None)
 async def resend_individual_student_invite(
     student_id: int,
+    strict_mode: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_admin),
 ):
@@ -803,6 +817,7 @@ async def resend_individual_student_invite(
         name=student.name,
         token=token,
         expires_at=expires_at,
+        strict_mode=strict_mode,
     )
     sent, failures = await _send_invite_jobs([job])
     await db.commit()
@@ -813,7 +828,7 @@ async def resend_individual_student_invite(
             detail=f"Failed to send invite email to {student.email}: {failures[0].error}",
         )
 
-    invite_link = build_exam_invite_link(token)
+    invite_link = build_exam_invite_link(token, strict_mode=strict_mode)
     return {
         "status": "success",
         "message": f"Invite email sent successfully to {student.email}.",
@@ -825,6 +840,7 @@ async def resend_individual_student_invite(
 @router.post("/send-invites", response_model=None)
 async def send_student_invites(
     resend_all: bool = Query(default=False),
+    strict_mode: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_admin),
 ):
@@ -855,7 +871,7 @@ async def send_student_invites(
             }
 
         _ensure_invite_email_configured()
-        invite_jobs = _queue_invites(students)
+        invite_jobs = _queue_invites(students, strict_mode=strict_mode)
         try:
             await db.commit()
         except IntegrityError as exc:
