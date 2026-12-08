@@ -3,6 +3,121 @@
   const P = window.ExamGuardPortal;
   const esc = P.escapeHtml;
   let cachedPlans = [];
+  let cachedCreditRows = [];
+
+  function formatExpiryDate(iso) {
+    if (!iso) return "No Expiry";
+    try {
+      return new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    } catch {
+      return String(iso).slice(0, 10);
+    }
+  }
+
+  function creditStatusBadgeClass(statusText) {
+    if (statusText === "Active") return "ok";
+    if (statusText === "Limit Reached") return "warn";
+    return "danger";
+  }
+
+  async function loadCreditsUsage() {
+    const search = encodeURIComponent(document.getElementById("saCreditsSearch")?.value.trim() || "");
+    const statusFilter = encodeURIComponent(document.getElementById("saCreditsStatusFilter")?.value || "");
+    const data = await P.apiFetch(`/super-admin/coaching-usage?search=${search}&status_filter=${statusFilter}`);
+    const s = data.summary || {};
+    cachedCreditRows = data.institutes || [];
+
+    const kpiEl = document.getElementById("saCreditsKpiGrid");
+    if (kpiEl) {
+      kpiEl.innerHTML = [
+        { label: "Total Institutes", val: s.total_institutes || 0, sub: `${s.active_count || 0} active` },
+        { label: "Total Credits Allocated", val: s.total_credits_allocated || 0, sub: `${s.total_tests_used || 0} used` },
+        { label: "Remaining Credits Pool", val: s.total_remaining_credits || 0, sub: "Across coachings" },
+        { label: "Blocked / Attention", val: (s.limit_reached_count || 0) + (s.expired_count || 0), sub: `${s.limit_reached_count || 0} limit · ${s.expired_count || 0} expired` },
+      ].map((c) => `
+        <div class="stat-card">
+          <div class="stat-header"><span class="stat-title">${esc(c.label)}</span></div>
+          <div class="stat-value">${esc(c.val)}</div>
+          <div class="stat-sub">${esc(c.sub)}</div>
+        </div>
+      `).join("");
+    }
+
+    const tbody = document.getElementById("saCreditsTableBody");
+    if (!tbody) return;
+    tbody.innerHTML = cachedCreditRows.map((row) => {
+      const pct = Math.min(100, Math.max(0, Number(row.usage_percent || 0)));
+      const barColor = row.status === "Expired" || row.remaining_credits <= 0
+        ? "#ef4444"
+        : (row.remaining_percent <= 15 ? "#f59e0b" : "#10b981");
+      return `
+        <tr>
+          <td><strong>${esc(row.coaching_name)}</strong><br><small class="muted"><code>${esc(row.code)}</code> · @${esc(row.username)}</small></td>
+          <td><strong>${row.test_limit}</strong></td>
+          <td>${row.tests_used}</td>
+          <td><strong style="color:${barColor};">${row.remaining_credits}</strong></td>
+          <td style="min-width:170px;">
+            <div style="font-size:0.76rem; margin-bottom:4px;">${row.tests_used}/${row.test_limit} Used · ${row.remaining_credits} Left</div>
+            <div style="width:100%; height:8px; border-radius:999px; background:rgba(148,163,184,0.2); overflow:hidden;">
+              <div style="width:${pct}%; height:100%; background:${barColor}; transition:width 0.25s;"></div>
+            </div>
+          </td>
+          <td><small>${esc(formatExpiryDate(row.plan_expiry))}</small></td>
+          <td><span class="portal-badge ${creditStatusBadgeClass(row.status)}">${esc(row.status)}</span></td>
+          <td><button type="button" class="button btn-sm" data-manage-credits="${row.coaching_id}">Manage Credits</button></td>
+        </tr>
+      `;
+    }).join("") || '<tr><td colspan="8" class="muted">No coaching institutes found.</td></tr>';
+
+    tbody.querySelectorAll("[data-manage-credits]").forEach((btn) => {
+      btn.addEventListener("click", () => openManageCreditsModal(Number(btn.dataset.manageCredits)));
+    });
+  }
+
+  function renderCreditModalSummary(row) {
+    const box = document.getElementById("saCreditModalCurrentBox");
+    if (!box || !row) return;
+    document.getElementById("saCreditModalInstName").textContent = `${row.coaching_name} (${row.code})`;
+    box.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <div>
+          <strong style="font-size:1.05rem;">${row.tests_used} / ${row.test_limit} Used</strong>
+          <span class="muted" style="margin-left:8px;">(${row.remaining_credits} Remaining)</span>
+        </div>
+        <span class="portal-badge ${creditStatusBadgeClass(row.status)}">${esc(row.status)}</span>
+      </div>
+      <div class="muted" style="font-size:0.8rem; margin-top:6px;">Plan Expiry: <strong>${esc(formatExpiryDate(row.plan_expiry))}</strong></div>
+    `;
+    const expInp = document.getElementById("saCreditExpiryInput");
+    if (expInp) {
+      expInp.value = row.plan_expiry ? String(row.plan_expiry).slice(0, 10) : "";
+    }
+    const setInp = document.getElementById("saSetExactLimitInput");
+    if (setInp) setInp.value = String(row.test_limit);
+  }
+
+  function openManageCreditsModal(instId) {
+    const row = cachedCreditRows.find((r) => Number(r.coaching_id) === Number(instId));
+    if (!row) return;
+    document.getElementById("saCreditModalInstId").value = String(row.coaching_id);
+    document.getElementById("saResetConfirmBox").style.display = "none";
+    renderCreditModalSummary(row);
+    document.getElementById("saManageCreditsModal").classList.add("open");
+  }
+
+  async function submitCreditUpdate(instId, payload, successMsg) {
+    const res = await P.apiFetch(`/super-admin/institutes/${instId}/credits`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    if (res && res.institute) {
+      const idx = cachedCreditRows.findIndex((r) => Number(r.coaching_id) === Number(instId));
+      if (idx >= 0) cachedCreditRows[idx] = res.institute;
+      renderCreditModalSummary(res.institute);
+    }
+    P.showToast(successMsg || "Coaching credits updated.", "success");
+    await loadCreditsUsage();
+  }
 
   async function loadOverview() {
     const data = await P.apiFetch("/super-admin/dashboard");
@@ -243,6 +358,7 @@
   const sectionLoaders = {
     overview: loadOverview,
     institutes: loadInstitutes,
+    credits: loadCreditsUsage,
     plans: loadPlans,
     billing: loadBilling,
     users: loadUsers,
@@ -263,6 +379,71 @@
 
     document.getElementById("saInstFilterBtn").addEventListener("click", loadInstitutes);
     document.getElementById("saLoadUsersBtn").addEventListener("click", loadUsers);
+    document.getElementById("saCreditsFilterBtn")?.addEventListener("click", loadCreditsUsage);
+    document.getElementById("saCreditsRefreshBtn")?.addEventListener("click", loadCreditsUsage);
+    document.getElementById("saCloseCreditsModal")?.addEventListener("click", () => {
+      document.getElementById("saManageCreditsModal")?.classList.remove("open");
+    });
+
+    document.querySelectorAll("[data-quick-add-credits]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+        const amount = Number(btn.dataset.quickAddCredits || 0);
+        if (!instId || amount <= 0) return;
+        await submitCreditUpdate(instId, { operation: "ADD_CREDITS", amount }, `Added +${amount} test credits.`);
+      });
+    });
+
+    document.getElementById("saAddCreditsForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+      const amount = Number(document.getElementById("saCustomAddCreditsInput")?.value || 0);
+      if (!instId || amount <= 0) return;
+      await submitCreditUpdate(instId, { operation: "ADD_CREDITS", amount }, `Added +${amount} test credits.`);
+      e.currentTarget.reset();
+    });
+
+    document.getElementById("saSetLimitForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+      const limitVal = Number(document.getElementById("saSetExactLimitInput")?.value);
+      if (!instId || Number.isNaN(limitVal) || limitVal < 0) return;
+      await submitCreditUpdate(instId, { operation: "SET_LIMIT", test_limit: limitVal }, `Total limit set to ${limitVal}.`);
+    });
+
+    document.getElementById("saUpdateExpiryForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+      const dateStr = document.getElementById("saCreditExpiryInput")?.value || "";
+      if (!instId) return;
+      await submitCreditUpdate(
+        instId,
+        dateStr ? { operation: "UPDATE_EXPIRY", plan_expiry: dateStr } : { operation: "UPDATE_EXPIRY", clear_expiry: true },
+        dateStr ? `Plan expiry updated to ${dateStr}.` : "Plan expiry cleared."
+      );
+    });
+
+    document.getElementById("saClearExpiryBtn")?.addEventListener("click", async () => {
+      const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+      if (!instId) return;
+      await submitCreditUpdate(instId, { operation: "UPDATE_EXPIRY", clear_expiry: true }, "Plan expiry cleared.");
+    });
+
+    document.getElementById("saResetUsageBtn")?.addEventListener("click", () => {
+      const box = document.getElementById("saResetConfirmBox");
+      if (box) box.style.display = "block";
+    });
+    document.getElementById("saResetConfirmNoBtn")?.addEventListener("click", () => {
+      const box = document.getElementById("saResetConfirmBox");
+      if (box) box.style.display = "none";
+    });
+    document.getElementById("saResetConfirmYesBtn")?.addEventListener("click", async () => {
+      const instId = Number(document.getElementById("saCreditModalInstId")?.value || 0);
+      if (!instId) return;
+      await submitCreditUpdate(instId, { operation: "RESET_USAGE", confirm: true }, "Usage reset to 0.");
+      const box = document.getElementById("saResetConfirmBox");
+      if (box) box.style.display = "none";
+    });
 
     document.getElementById("btnNewInstituteModal").addEventListener("click", () => {
       document.getElementById("saInstituteForm").reset();

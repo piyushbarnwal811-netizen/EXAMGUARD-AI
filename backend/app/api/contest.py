@@ -30,6 +30,7 @@ from app.db.models import (
     InstituteSettings,
 )
 from app.db.session import get_db
+from app.services.credit_service import consume_institute_credit_atomic
 from app.schemas.coding import (
     CodeExecutionOut,
     CodeDebugOut,
@@ -272,6 +273,56 @@ async def _session_for_subject(
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+async def _ensure_coding_contest_credit(
+    db: AsyncSession,
+    contest: CodingContest | None,
+    subject: dict[str, object],
+    *,
+    commit: bool = True,
+) -> ExamSession | None:
+    if contest is None:
+        return None
+    student_id = int(subject["student_id"])
+    session = await _session_for_subject(db, student_id, subject)
+    if contest.institute_id is None:
+        return session
+
+    if session is None:
+        consumed = await consume_institute_credit_atomic(db, contest.institute_id)
+        session = ExamSession(
+            institute_id=contest.institute_id,
+            contest_id=contest.id,
+            student_id=student_id,
+            ip_address="coding-contest",
+            location=contest.title,
+            credit_consumed=consumed,
+        )
+        db.add(session)
+        if commit:
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+            await db.refresh(session)
+        return session
+
+    if not session.credit_consumed:
+        consumed = await consume_institute_credit_atomic(db, contest.institute_id)
+        session.credit_consumed = consumed
+        if session.institute_id is None:
+            session.institute_id = contest.institute_id
+        if session.contest_id is None:
+            session.contest_id = contest.id
+        if commit:
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+    return session
 
 
 async def _problem_for_payload(
@@ -604,10 +655,12 @@ async def _create_code_submission(
     test_cases = _sorted_cases(problem)
     _validate_cases(test_cases, require_full_set=True)
 
+    session = await _ensure_coding_contest_credit(db, problem.contest, subject, commit=False)
     results = await execute_code_against_cases(source_code, language, test_cases)
     passed_cases = sum(1 for result in results if result.passed)
     score = _score(passed_cases, len(results), problem.max_score)
-    session = await _session_for_subject(db, student_id, subject)
+    if session is None:
+        session = await _session_for_subject(db, student_id, subject)
     visible_results = [
         _case_result_out(result, reveal_details=True)
         for result in results
@@ -696,6 +749,8 @@ async def contest_status(
         )
 
     student_id = int(subject["student_id"])
+    if contest_state == "ACTIVE":
+        await _ensure_coding_contest_credit(db, contest, subject, commit=True)
     problems = sorted(contest.problems, key=lambda item: item.order_index)
     active_problems = problems if contest_state == "ACTIVE" else []
     problem = active_problems[0] if active_problems else None
@@ -987,7 +1042,7 @@ async def auto_submit_latest_draft(
 async def run_visible_samples(
     payload: CodeRunRequest,
     db: AsyncSession = Depends(get_db),
-    _subject: dict[str, object] = Depends(require_student),
+    subject: dict[str, object] = Depends(require_student),
 ) -> CodeExecutionOut:
     problem = await _problem_for_payload(db, payload.problem_id)
     enabled = _enabled_languages(problem)
@@ -997,6 +1052,7 @@ async def run_visible_samples(
             detail=f"Language '{payload.language}' is not enabled for this contest.",
         )
     _assert_active(problem.contest)
+    await _ensure_coding_contest_credit(db, problem.contest, subject, commit=True)
     test_cases = _sorted_cases(problem)
     _validate_cases(test_cases, require_full_set=False)
     visible_cases = [test_case for test_case in test_cases if test_case.is_visible]

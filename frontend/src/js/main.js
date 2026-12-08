@@ -398,6 +398,7 @@ async function handleAdminLogin(event) {
       if (loginCard) loginCard.style.display = "none";
       if (content) content.style.display = "block";
       await initializeAdminDashboard();
+      window.ExamGuardLoadCreditUsage?.();
       window.ExamGuardPortal?.checkAndPromptRating?.();
     } else {
       window.location.href = targetUrl;

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.geofence import get_client_ip
 from app.core.security import (
     TEACHER_ROLES,
+    check_rate_limit,
     get_current_subject,
     get_subject_institute_id,
     is_super_admin_subject,
@@ -119,6 +121,7 @@ async def get_my_rating_status(
 @router.post("")
 async def submit_platform_rating(
     payload: SubmitRatingPayload,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, Any] = Depends(get_current_subject),
 ) -> dict[str, Any]:
@@ -130,6 +133,7 @@ async def submit_platform_rating(
         )
 
     rater_key = _rater_key_for_subject(subject)
+    check_rate_limit(f"rating:{get_client_ip(request)}:{rater_key}", 20)
     raw_user_id = subject.get("user_id")
     user_id = int(raw_user_id) if raw_user_id is not None else None
     inst_id = get_subject_institute_id(subject)

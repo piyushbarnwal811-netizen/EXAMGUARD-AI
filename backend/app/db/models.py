@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Float,
@@ -32,6 +33,10 @@ class Base(DeclarativeBase):
 
 class Institute(Base):
     __tablename__ = "institutes"
+    __table_args__ = (
+        CheckConstraint("test_limit >= 0", name="ck_institutes_test_limit_nonneg"),
+        CheckConstraint("tests_used >= 0", name="ck_institutes_tests_used_nonneg"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     uuid: Mapped[str | None] = mapped_column(
@@ -55,6 +60,9 @@ class Institute(Base):
     max_students: Mapped[int] = mapped_column(Integer, default=500, nullable=False)
     max_teachers: Mapped[int] = mapped_column(Integer, default=25, nullable=False)
     max_exams: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    test_limit: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tests_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    plan_expiry: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -426,6 +434,10 @@ class ExamSession(Base):
     exam_id: Mapped[int | None] = mapped_column(
         ForeignKey("exams.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    contest_id: Mapped[int | None] = mapped_column(
+        ForeignKey("coding_contests.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    credit_consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     student_id: Mapped[int] = mapped_column(
         ForeignKey("students.id", ondelete="CASCADE"),
         nullable=False,
@@ -468,6 +480,10 @@ class ExamLog(Base):
     exam_id: Mapped[int | None] = mapped_column(
         ForeignKey("exams.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    contest_id: Mapped[int | None] = mapped_column(
+        ForeignKey("coding_contests.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    credit_consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     student_id: Mapped[int] = mapped_column(
         ForeignKey("students.id", ondelete="CASCADE"),
         nullable=False,

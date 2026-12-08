@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_DB_PATH = BACKEND_DIR / "test_examguard_api.db"
 
+os.environ["ENVIRONMENT"] = "development"
+os.environ["SEED_DEMO_DATA"] = "true"
+os.environ["LOCAL_CODE_EXECUTION_FALLBACK"] = "true"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
 os.environ["SECRET_KEY"] = "examguard-test-secret"
 os.environ["ADMIN_USERNAME"] = "piyushbarnwal811@gmail.com"

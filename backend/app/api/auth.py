@@ -41,6 +41,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.schemas.student import AdminLogin, InviteTokenVerify, StudentLogin, TokenResponse
 from app.services.audit_service import record_audit_log
+from app.services.credit_service import consume_institute_credit_atomic
 from app.services.email_service import (
     EmailConfigurationError,
     EmailDeliveryError,
@@ -227,7 +228,9 @@ async def admin_login(
         )
 
     clean_admin = settings.ADMIN_USERNAME.strip().lower()
-    master_identifiers = {clean_admin, "piyushbarnwal811@gmail.com"}
+    master_identifiers = {clean_admin}
+    if clean_admin == "piyushbarnwal811@gmail.com":
+        master_identifiers.add("piyushbarnwal811@gmail.com")
 
     # 1. Check Master Super-Admin credentials from settings / env
     if (
@@ -518,6 +521,7 @@ async def verify_invite(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
+    check_rate_limit(f"verify-invite:{get_client_ip(request)}", settings.LOGIN_RATE_LIMIT_PER_MINUTE)
     token_hash = hash_invite_token(payload.token.strip())
     result = await db.execute(
         select(Student)
@@ -586,6 +590,7 @@ async def verify_invite(
         )
 
     client_ip = get_client_ip(request)
+    consumed = await consume_institute_credit_atomic(db, student.institute_id)
     student.invite_accepted_at = now
     student.is_invite_used = True
     student.is_pin_used = True
@@ -595,10 +600,15 @@ async def verify_invite(
         ip_address=client_ip,
         location=None,
         network_isp=None,
+        credit_consumed=consumed,
     )
     db.add(session)
-    await db.flush()
-    await db.commit()
+    try:
+        await db.flush()
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
     token = create_access_token(
         {
@@ -773,6 +783,8 @@ async def coaching_candidate_onboard(
         if session.exam_id is None and exam_record is not None:
             session.exam_id = exam_record.id
     else:
+        credit_inst_id = resolved_institute_id if resolved_institute_id is not None else student.institute_id
+        consumed = await consume_institute_credit_atomic(db, credit_inst_id)
         session = ExamSession(
             institute_id=resolved_institute_id,
             exam_id=exam_record.id if exam_record else None,
@@ -780,11 +792,16 @@ async def coaching_candidate_onboard(
             ip_address=client_ip,
             location=coaching_name_clean,
             network_isp=None,
+            credit_consumed=consumed,
         )
         db.add(session)
         await db.flush()
 
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
     token = create_access_token(
         {
@@ -998,6 +1015,7 @@ async def reset_password(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    check_rate_limit(f"reset-password:{get_client_ip(request)}", settings.LOGIN_RATE_LIMIT_PER_MINUTE)
     token_hash = hashlib.sha256(payload.token.strip().encode("utf-8")).hexdigest()
     rec = (
         await db.execute(

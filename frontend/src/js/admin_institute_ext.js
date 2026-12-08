@@ -3,10 +3,78 @@
   const P = window.ExamGuardPortal;
   const esc = P.escapeHtml;
 
+  function renderCreditUsageWidget(u) {
+    const card = document.getElementById("instCreditUsageBannerCard");
+    if (!card || !u) return;
+    card.style.display = "block";
+    const limit = Number(u.test_limit || 0);
+    const used = Number(u.tests_used || 0);
+    const remaining = Number(u.remaining_credits || 0);
+    const pct = Math.min(100, Math.max(0, Number(u.usage_percent || 0)));
+    const level = u.warning_level || "NORMAL";
+    const expiryLabel = u.plan_expiry
+      ? new Date(u.plan_expiry).toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric" })
+      : "No Expiry";
+
+    let barColor = "#10b981";
+    let borderColor = "rgba(16, 185, 129, 0.35)";
+    let badgeClass = "ok";
+    if (level === "LOW") {
+      barColor = "#f59e0b";
+      borderColor = "rgba(245, 158, 11, 0.55)";
+      badgeClass = "warn";
+    } else if (level === "EXHAUSTED" || level === "EXPIRED") {
+      barColor = "#ef4444";
+      borderColor = "rgba(239, 68, 68, 0.65)";
+      badgeClass = "danger";
+    }
+    card.style.borderColor = borderColor;
+
+    const warnBanner = u.warning_message
+      ? `<div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:${level === "LOW" ? "rgba(245,158,11,0.14)" : "rgba(239,68,68,0.16)"}; border:1px solid ${barColor}; color:${level === "LOW" ? "#fde68a" : "#fecaca"}; font-size:0.84rem; font-weight:600;">⚠️ ${esc(u.warning_message)}</div>`
+      : "";
+
+    card.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <div style="font-size:0.78rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; font-weight:700;">🎫 Your Test Credits</div>
+          <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:6px; font-size:0.95rem;">
+            <span><strong style="font-size:1.15rem; color:#f8fafc;">${limit}</strong> Total Credits</span>
+            <span><strong style="font-size:1.15rem; color:#38bdf8;">${used}</strong> Tests Used</span>
+            <span><strong style="font-size:1.15rem; color:${barColor};">${remaining}</strong> Credits Remaining</span>
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span class="portal-badge ${badgeClass}">${esc(u.status || "Active")}</span>
+          <div class="muted" style="font-size:0.8rem; margin-top:6px;">Expiry: <strong>${esc(expiryLabel)}</strong></div>
+        </div>
+      </div>
+      <div style="margin-top:12px; width:100%; height:10px; border-radius:999px; background:rgba(148,163,184,0.2); overflow:hidden;">
+        <div style="width:${pct}%; height:100%; background:${barColor}; transition:width 0.3s ease;"></div>
+      </div>
+      ${warnBanner}
+    `;
+  }
+
+  async function loadCreditUsageBanner() {
+    if (!P.getToken()) return;
+    const isSuper = localStorage.getItem("examguard_is_super_admin") === "true";
+    const role = localStorage.getItem("user_role");
+    if (isSuper || role === "admin") return;
+    try {
+      const usage = await P.apiFetch("/admin/usage");
+      renderCreditUsageWidget(usage);
+    } catch (_err) {
+      // ignore if user not logged in yet
+    }
+  }
+  window.ExamGuardLoadCreditUsage = loadCreditUsageBanner;
+
   async function loadInstituteOverview() {
     if (!P.getToken()) return;
     try {
       const d = await P.apiFetch("/admin/dashboard");
+      if (d && d.credit_usage) renderCreditUsageWidget(d.credit_usage);
       const k = d.kpis;
       document.getElementById("instKpiGrid").innerHTML = [
         { l: "Students", v: `${k.total_students} / ${d.institute.max_students}` },
@@ -160,8 +228,14 @@
     document.getElementById("instSetAiDebug").checked = Boolean(s.allow_ai_debugger_in_exam);
 
     const cs = sub.current_subscription || {};
+    const cu = sub.credit_usage;
+    if (cu) renderCreditUsageWidget(cu);
+    const cuLine = cu
+      ? `<div style="margin-top:6px;"><strong>Test Credits:</strong> ${cu.tests_used}/${cu.test_limit} Used · <strong>${cu.remaining_credits} Remaining</strong> (${esc(cu.status)})</div>`
+      : "";
     document.getElementById("instSubscriptionBox").innerHTML = `
       <div><strong>Plan:</strong> ${esc(cs.plan_name)} <span class="portal-badge ok">${esc(cs.status)}</span></div>
+      ${cuLine}
       <div style="margin-top:4px;"><strong>Limits:</strong> ${sub.limits.max_students} Students · ${sub.limits.max_teachers} Teachers · ${sub.limits.max_exams} Exams</div>
       <div style="margin-top:4px;"><strong>Razorpay Online Checkout:</strong> ${sub.razorpay_configured ? "Ready" : "Not configured on platform (contact Super Admin)"}</div>
     `;
@@ -180,6 +254,8 @@
       } else if (role === "teacher" || role === "invigilator" || role === "parent" || role === "student") {
         window.location.replace(P.redirectUrlForRole(role, false));
         return;
+      } else {
+        loadCreditUsageBanner();
       }
     }
 

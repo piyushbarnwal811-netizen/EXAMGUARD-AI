@@ -25,15 +25,19 @@ from app.api import (
     teacher,
     tracking,
 )
-from app.config import BACKEND_DIR, PROJECT_DIR, get_settings
+from app.config import BACKEND_DIR, PROJECT_DIR, get_settings, is_production_env, validate_runtime_security
 from app.db.session import init_db
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+_IS_PROD = is_production_env(settings)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    issues = validate_runtime_security(settings)
+    for issue in issues:
+        logger.warning("Security hardening notice (%s): %s", settings.ENVIRONMENT, issue)
     await init_db()
     yield
 
@@ -43,16 +47,19 @@ app = FastAPI(
     version="0.2.0",
     description="Multi-tenant FastAPI backend for ExamGuard AI online exam & proctoring SaaS.",
     lifespan=lifespan,
+    docs_url=None if _IS_PROD else "/docs",
+    redoc_url=None if _IS_PROD else "/redoc",
+    openapi_url=None if _IS_PROD else "/openapi.json",
 )
 
-cors_origins = settings.CORS_ORIGINS or ["*"]
-allow_wildcard = "*" in cors_origins
+cors_origins = settings.CORS_ORIGINS or (["https://examguard-ai.vercel.app"] if _IS_PROD else ["*"])
+allow_wildcard = ("*" in cors_origins) and (not _IS_PROD)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if allow_wildcard else cors_origins,
+    allow_origins=["*"] if allow_wildcard else [o for o in cors_origins if o != "*"],
     allow_credentials=not allow_wildcard,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
     expose_headers=["Content-Disposition"],
 )
 
@@ -61,12 +68,30 @@ app.add_middleware(
 async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
     response.headers.setdefault(
         "Permissions-Policy",
         "camera=(self), microphone=(self), geolocation=(self)",
     )
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        (
+            "default-src 'self' https:; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "img-src 'self' data: blob: https:; "
+            "connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; "
+            "frame-ancestors 'none'; base-uri 'self';"
+        ),
+    )
+    if _IS_PROD or request.url.scheme == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
     return response
 
 
@@ -74,7 +99,7 @@ async def security_headers_middleware(request: Request, call_next):
 async def global_exception_handler(request: Request, exc: Exception):
     request_id = str(uuid.uuid4())[:12]
     logger.exception("Unhandled error [%s] on %s %s", request_id, request.method, request.url.path)
-    is_prod = str(settings.ENVIRONMENT).strip().lower() == "production"
+    is_prod = is_production_env(settings)
     detail = (
         f"Internal server error (ref: {request_id})"
         if is_prod
@@ -84,9 +109,12 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={"detail": detail, "request_id": request_id},
     )
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "*"
+    req_origin = (request.headers.get("origin") or "").strip()
+    if allow_wildcard:
+        response.headers["Access-Control-Allow-Origin"] = "*"
+    elif req_origin and req_origin in cors_origins:
+        response.headers["Access-Control-Allow-Origin"] = req_origin
+        response.headers["Vary"] = "Origin"
     return response
 
 

@@ -37,6 +37,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.services.audit_service import record_audit_log
+from app.services.credit_service import consume_institute_credit_atomic
 from app.schemas.exam import (
     AnswerSubmit,
     BulkQuestionImportResult,
@@ -1497,15 +1498,22 @@ async def start_student_exam_session(
                 status_code=409,
                 detail=f"Maximum attempts ({exam.max_attempts}) exhausted for this exam.",
             )
+        credit_inst_id = exam.institute_id if exam.institute_id is not None else student.institute_id
+        consumed = await consume_institute_credit_atomic(db, credit_inst_id)
         active_sess = ExamSession(
             institute_id=exam.institute_id,
             exam_id=exam.id,
             student_id=student.id,
             ip_address="portal-launch",
             location=exam.coaching_name,
+            credit_consumed=consumed,
         )
         db.add(active_sess)
-        await db.commit()
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
         await db.refresh(active_sess)
 
     token = create_access_token(

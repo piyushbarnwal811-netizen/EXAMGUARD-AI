@@ -18,6 +18,7 @@
         <nav class="portal-nav-list" aria-label="Super Admin navigation">
           <button type="button" class="portal-nav-item active" data-section-target="overview">📊 Dashboard Overview</button>
           <button type="button" class="portal-nav-item" data-section-target="institutes">🏛️ Institutes Management</button>
+          <button type="button" class="portal-nav-item" data-section-target="credits">🎫 Usage &amp; Test Credits</button>
           <button type="button" class="portal-nav-item" data-section-target="plans">💳 Subscription Plans</button>
           <button type="button" class="portal-nav-item" data-section-target="billing">🧾 Billing &amp; Invoices</button>
           <button type="button" class="portal-nav-item" data-section-target="users">👥 Platform Users</button>
@@ -100,6 +101,41 @@
                   <tr><th>Institute</th><th>Contact / Email</th><th>Plan &amp; Status</th><th>Usage</th><th>Actions</th></tr>
                 </thead>
                 <tbody id="saInstitutesTableBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- USAGE & TEST CREDITS -->
+          <section class="portal-section" id="sec-credits">
+            <div class="portal-kpi-grid" id="saCreditsKpiGrid" style="margin-bottom:16px;"></div>
+            <div class="card" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="saCreditsSearch" placeholder="Search coaching name, code, username..." style="min-width:240px;" />
+                <select id="saCreditsStatusFilter">
+                  <option value="">All Credit Statuses</option>
+                  <option value="Active">Active</option>
+                  <option value="Limit Reached">Limit Reached</option>
+                  <option value="Expired">Expired</option>
+                </select>
+                <button type="button" class="button-secondary btn-sm" id="saCreditsFilterBtn">Filter</button>
+              </div>
+              <button type="button" class="button-secondary btn-sm" id="saCreditsRefreshBtn">🔄 Refresh Usage</button>
+            </div>
+            <div class="portal-table-wrap">
+              <table class="portal-table">
+                <thead>
+                  <tr>
+                    <th>Coaching Name</th>
+                    <th>Total Credits</th>
+                    <th>Tests Used</th>
+                    <th>Remaining Credits</th>
+                    <th>Usage Progress</th>
+                    <th>Plan Expiry</th>
+                    <th>Status</th>
+                    <th>Manage Credits</th>
+                  </tr>
+                </thead>
+                <tbody id="saCreditsTableBody"></tbody>
               </table>
             </div>
           </section>
@@ -317,6 +353,71 @@
           <label>Notes <input name="notes" placeholder="Bank transfer / manual invoice note" /></label>
           <button type="submit" class="button">Apply Subscription &amp; Issue Invoice</button>
         </form>
+      </div>
+    </div>
+
+    <!-- Modal: Manage Institute Test Credits -->
+    <div class="portal-modal-backdrop" id="saManageCreditsModal">
+      <div class="portal-modal" style="max-width:560px;max-height:90vh;overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0;">🎫 Manage Coaching Test Credits</h3>
+            <span class="muted" id="saCreditModalInstName" style="font-size:0.84rem;">Institute</span>
+          </div>
+          <button type="button" class="button-secondary btn-sm" id="saCloseCreditsModal">Close</button>
+        </div>
+
+        <input type="hidden" id="saCreditModalInstId" />
+
+        <div id="saCreditModalCurrentBox" style="padding:12px 14px; border-radius:10px; background:rgba(15,23,42,0.75); border:1px solid var(--line); margin-bottom:16px;"></div>
+
+        <!-- 1. Add Credits -->
+        <div class="card" style="padding:14px; margin-bottom:12px;">
+          <h4 style="margin:0 0 8px;">1. Add Credits (Recharge)</h4>
+          <p class="muted" style="font-size:0.78rem; margin:0 0 10px;">Adds credits on top of the current limit.</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <button type="button" class="button btn-sm" data-quick-add-credits="100">+100</button>
+            <button type="button" class="button btn-sm" data-quick-add-credits="350">+350</button>
+            <button type="button" class="button btn-sm" data-quick-add-credits="750">+750</button>
+          </div>
+          <form id="saAddCreditsForm" style="display:flex; gap:8px; align-items:center;">
+            <input type="number" id="saCustomAddCreditsInput" min="1" max="1000000" required placeholder="Custom amount (e.g. 500)" style="flex:1;" />
+            <button type="submit" class="button-secondary btn-sm">Add Credits</button>
+          </form>
+        </div>
+
+        <!-- 2. Set Exact Limit -->
+        <div class="card" style="padding:14px; margin-bottom:12px;">
+          <h4 style="margin:0 0 8px;">2. Set Exact Total Limit</h4>
+          <form id="saSetLimitForm" style="display:flex; gap:8px; align-items:center;">
+            <input type="number" id="saSetExactLimitInput" min="0" max="10000000" required placeholder="Exact limit (e.g. 2000)" style="flex:1;" />
+            <button type="submit" class="button-secondary btn-sm">Set Limit</button>
+          </form>
+        </div>
+
+        <!-- 3. Plan Expiry -->
+        <div class="card" style="padding:14px; margin-bottom:12px;">
+          <h4 style="margin:0 0 8px;">3. Update Plan Expiry</h4>
+          <form id="saUpdateExpiryForm" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <input type="date" id="saCreditExpiryInput" style="flex:1; min-width:160px;" />
+            <button type="submit" class="button-secondary btn-sm">Update Expiry</button>
+            <button type="button" class="button-secondary btn-sm" id="saClearExpiryBtn">No Expiry</button>
+          </form>
+        </div>
+
+        <!-- 4. Reset Usage -->
+        <div class="card" style="padding:14px; border-color:rgba(248,113,113,0.4);">
+          <h4 style="margin:0 0 6px; color:#f87171;">4. Reset Tests Used</h4>
+          <p class="muted" style="font-size:0.78rem; margin:0 0 10px;">Resets <code>testsUsed</code> to <code>0</code> while preserving the total credit limit.</p>
+          <button type="button" class="button-danger btn-sm" id="saResetUsageBtn">🔄 Reset Usage to 0</button>
+          <div id="saResetConfirmBox" style="display:none; margin-top:10px; padding:10px; border-radius:8px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.45);">
+            <div style="font-size:0.82rem; font-weight:700; color:#fecaca; margin-bottom:8px;">Confirm reset? This will set Tests Used = 0 without changing Total Limit.</div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="button-danger btn-sm" id="saResetConfirmYesBtn">Yes, Confirm Reset</button>
+              <button type="button" class="button-secondary btn-sm" id="saResetConfirmNoBtn">Cancel</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 

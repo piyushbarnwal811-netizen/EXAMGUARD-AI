@@ -242,3 +242,21 @@ test("platform rating prompt for owners/teachers and public ratings view are wir
   assert.match(loginHtml, /publicRatingsShowcase/);
   assert.match(indexHtml, /publicRatingsShowcase/);
 });
+
+test("manual test credit management UIs are wired for super admin and coaching admin", () => {
+  const superAdminHtml = read("src/pages/super-admin.html");
+  const superAdminJs = read("src/js/super_admin.js");
+  const adminHtml = read("src/pages/admin.html");
+  const adminExtJs = read("src/js/admin_institute_ext.js");
+
+  assert.match(superAdminHtml, /sec-credits/);
+  assert.match(superAdminHtml, /saManageCreditsModal/);
+  assert.match(superAdminHtml, /data-quick-add-credits="100"/);
+  assert.match(superAdminHtml, /data-quick-add-credits="350"/);
+  assert.match(superAdminHtml, /data-quick-add-credits="750"/);
+  assert.match(superAdminJs, /\/super-admin\/coaching-usage/);
+  assert.match(superAdminJs, /\/credits/);
+  assert.match(adminHtml, /instCreditUsageBannerCard/);
+  assert.match(adminExtJs, /\/admin\/usage/);
+  assert.match(adminExtJs, /renderCreditUsageWidget/);
+});

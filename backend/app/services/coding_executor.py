@@ -146,6 +146,23 @@ def _posix_resource_limiter():
         return None
 
 
+def _safe_subprocess_env(cwd: Path) -> dict[str, str]:
+    """Builds a minimal scrubbed environment so untrusted student code cannot read server secrets."""
+    safe_env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", ""),
+        "TEMP": str(cwd),
+        "TMP": str(cwd),
+        "TMPDIR": str(cwd),
+        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if os.name == "nt":
+        for key in ("SystemRoot", "WINDIR", "COMSPEC"):
+            if os.environ.get(key):
+                safe_env[key] = os.environ[key]
+    return safe_env
+
+
 async def _run_local_process(
     command: Sequence[str],
     stdin: str,
@@ -157,6 +174,7 @@ async def _run_local_process(
         "stdout": asyncio.subprocess.PIPE,
         "stderr": asyncio.subprocess.PIPE,
         "cwd": cwd,
+        "env": _safe_subprocess_env(cwd),
     }
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW

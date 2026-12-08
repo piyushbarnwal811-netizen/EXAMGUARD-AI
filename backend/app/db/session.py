@@ -43,6 +43,7 @@ def _normalize_database_url(raw_url: str) -> tuple[str, dict[str, object]]:
 
     if raw_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30
         return raw_url, connect_args
 
     if raw_url.startswith("postgresql+asyncpg://"):
@@ -387,6 +388,38 @@ def _ensure_saas_phase1_columns(sync_conn) -> None:
     )
 
 
+def _ensure_credit_management_columns(sync_conn) -> None:
+    is_pg = sync_conn.dialect.name == "postgresql"
+    ts_type = "TIMESTAMP WITH TIME ZONE" if is_pg else "DATETIME"
+    bool_false = "BOOLEAN NOT NULL DEFAULT FALSE" if is_pg else "BOOLEAN NOT NULL DEFAULT 0"
+
+    _add_columns_if_missing(
+        sync_conn,
+        "institutes",
+        {
+            "test_limit": "INTEGER NOT NULL DEFAULT 0",
+            "tests_used": "INTEGER NOT NULL DEFAULT 0",
+            "plan_expiry": ts_type,
+        },
+    )
+    sync_conn.exec_driver_sql(
+        "UPDATE institutes SET test_limit = 0 WHERE test_limit IS NULL OR test_limit < 0"
+    )
+    sync_conn.exec_driver_sql(
+        "UPDATE institutes SET tests_used = 0 WHERE tests_used IS NULL OR tests_used < 0"
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "exam_sessions",
+        {
+            "contest_id": "INTEGER REFERENCES coding_contests(id) ON DELETE SET NULL",
+            "credit_consumed": bool_false,
+        },
+        indexes=[("ix_exam_sessions_contest_id", "contest_id")],
+    )
+
+
 async def _seed_questions() -> None:
     async with AsyncSessionLocal() as db:
         count = await db.scalar(select(func.count(Question.id)))
@@ -608,7 +641,11 @@ async def _seed_super_admin_and_institutes() -> None:
             except IntegrityError:
                 await db.rollback()
 
-        # 2. Ensure Seed Coaching (Target Topper Classes) is seeded safely
+        # 2. Ensure Seed Coaching (Target Topper Classes) is seeded ONLY in non-production dev/test mode
+        is_prod = str(settings.ENVIRONMENT or "").strip().lower() in {"production", "prod"}
+        if is_prod or not getattr(settings, "SEED_DEMO_DATA", True):
+            return
+
         existing_topper_res = await db.execute(
             select(Institute).where(
                 or_(
@@ -627,6 +664,8 @@ async def _seed_super_admin_and_institutes() -> None:
                 contact_person="Director",
                 phone="9876543210",
                 email="targettopper@example.com",
+                test_limit=500,
+                tests_used=0,
                 is_active=True,
                 status="ACTIVE",
             )
@@ -782,6 +821,7 @@ async def init_db() -> None:
         await conn.run_sync(_ensure_exam_log_session_column)
         await conn.run_sync(_ensure_coding_problem_language_column)
         await conn.run_sync(_ensure_saas_phase1_columns)
+        await conn.run_sync(_ensure_credit_management_columns)
     await _seed_super_admin_and_institutes()
     await _seed_platform_and_plans()
     await _seed_questions()

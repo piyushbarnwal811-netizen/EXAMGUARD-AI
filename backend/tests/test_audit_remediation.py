@@ -8,6 +8,8 @@ import pytest
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 TEST_DB_PATH = BACKEND_DIR / "test_remediation.db"
 
+os.environ["ENVIRONMENT"] = "development"
+os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
 os.environ["SECRET_KEY"] = "examguard-audit-secret-key"
 os.environ["ADMIN_USERNAME"] = "piyushbarnwal811@gmail.com"
@@ -304,6 +306,60 @@ def test_bug_005_candidate_name_in_token():
     print("✔ test_bug_005_candidate_name_in_token PASSED")
 
 
+def test_production_security_hardening_guards():
+    """Verify production config fail-closed checks, scrubbed executor env, and security headers."""
+    import tempfile
+    import pytest
+    from app.config import Settings, validate_runtime_security
+    from app.services.coding_executor import _safe_subprocess_env
+
+    # 1. Production mode must block weak defaults / wildcard CORS
+    weak_prod = Settings(
+        ENVIRONMENT="production",
+        SECRET_KEY="change-this-secret-key",
+        ADMIN_PASSWORD="piyush@123",
+        CORS_ORIGINS=["*"],
+    )
+    with pytest.raises(RuntimeError, match="PRODUCTION SECURITY BLOCKED STARTUP"):
+        validate_runtime_security(weak_prod)
+
+    # 2. Properly hardened production settings pass cleanly
+    strong_prod = Settings(
+        ENVIRONMENT="production",
+        SECRET_KEY="S9$rK2!pW8#vX5@zL1&nM4*qB7^cT0%yH3+jF6-dQ9_uA2",
+        ADMIN_PASSWORD="StrongSuperAdmin!2026",
+        CORS_ORIGINS=["https://examguard-ai.vercel.app"],
+    )
+    assert validate_runtime_security(strong_prod) == []
+
+    # 3. Subprocess env must NEVER leak server secrets
+    prev_env = {k: os.environ.get(k) for k in ("SECRET_KEY", "DATABASE_URL", "SMTP_PASSWORD")}
+    try:
+        os.environ["SECRET_KEY"] = "top-secret-test-key"
+        os.environ["DATABASE_URL"] = "sqlite:///secret.db"
+        os.environ["SMTP_PASSWORD"] = "smtp-secret-pw"
+        with tempfile.TemporaryDirectory() as tmp:
+            safe_env = _safe_subprocess_env(Path(tmp))
+        for forbidden in ("SECRET_KEY", "DATABASE_URL", "SMTP_PASSWORD", "ADMIN_PASSWORD", "GEMINI_API_KEY"):
+            assert forbidden not in safe_env
+    finally:
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    # 4. Security headers active on API responses
+    client = TestClient(app)
+    res = client.get("/api/health")
+    assert res.status_code == 200
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "DENY"
+    assert res.headers.get("x-permitted-cross-domain-policies") == "none"
+    assert "frame-ancestors 'none'" in (res.headers.get("content-security-policy") or "")
+    print("✔ test_production_security_hardening_guards PASSED")
+
+
 def run_all_tests():
     print("=" * 70)
     print("RUNNING EXAMGUARD AI AUDIT REMEDIATION AUTOMATED TEST SUITE")
@@ -316,6 +372,7 @@ def run_all_tests():
     test_bug_003_prevent_duplicate_attempts()
     test_bug_007_concurrent_onboarding_safety()
     test_bug_005_candidate_name_in_token()
+    test_production_security_hardening_guards()
     print("=" * 70)
     print("ALL 7 AUDIT REMEDIATION REGRESSION TESTS PASSED CLEANLY! (100% SUCCESS)")
     print("=" * 70)

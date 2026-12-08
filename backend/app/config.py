@@ -1,3 +1,4 @@
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -7,6 +8,24 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 
+_WEAK_SECRET_VALUES = {
+    "change-this-secret-key",
+    "change-this-to-a-very-strong-secret-key-in-production",
+    "secret",
+    "examguard-secret",
+    "examguard-pro-secret",
+}
+_WEAK_ADMIN_PASSWORDS = {
+    "piyush@123",
+    "admin",
+    "admin123",
+    "password",
+    "123456",
+    "12345678",
+    "topper123",
+}
+
+
 class Settings(BaseSettings):
     APP_NAME: str = "ExamGuard Pro"
     ENVIRONMENT: str = "development"
@@ -15,6 +34,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     LOGIN_RATE_LIMIT_PER_MINUTE: int = 30
     WS_TICKET_TTL_SECONDS: int = 60
+    SEED_DEMO_DATA: bool = True
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./examguard_prod.db"
     DB_ECHO: bool = False
@@ -78,11 +98,59 @@ class Settings(BaseSettings):
             return str(smtp_user).strip()
         return str(value).strip()
 
+    @field_validator("CORS_ORIGINS", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value):
+        if isinstance(value, str):
+            raw = value.strip()
+            if raw.startswith("["):
+                try:
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, list):
+                        return [str(x).strip() for x in parsed if str(x).strip()]
+                except ValueError:
+                    pass
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        return value
+
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+
+def is_production_env(settings_obj: Settings) -> bool:
+    return str(settings_obj.ENVIRONMENT or "").strip().lower() in {"production", "prod"}
+
+
+def validate_runtime_security(settings_obj: Settings) -> list[str]:
+    """Validates critical security configuration on startup; fails closed in production."""
+    issues: list[str] = []
+    secret = (settings_obj.SECRET_KEY or "").strip()
+    if secret.lower() in _WEAK_SECRET_VALUES or len(secret) < 32:
+        issues.append(
+            "SECRET_KEY is weak or shorter than 32 characters."
+        )
+
+    admin_pw = (settings_obj.ADMIN_PASSWORD or "").strip()
+    if admin_pw.lower() in _WEAK_ADMIN_PASSWORDS or len(admin_pw) < 10:
+        issues.append(
+            "ADMIN_PASSWORD is weak, default, or shorter than 10 characters."
+        )
+
+    origins = [o.strip() for o in (settings_obj.CORS_ORIGINS or []) if o and o.strip()]
+    if not origins or "*" in origins:
+        issues.append(
+            "CORS_ORIGINS must list explicit trusted domains (wildcard '*' is disallowed)."
+        )
+
+    if is_production_env(settings_obj) and issues:
+        raise RuntimeError(
+            "PRODUCTION SECURITY BLOCKED STARTUP: " + " | ".join(issues)
+        )
+    return issues
+
 
 @lru_cache
 def get_settings() -> Settings:

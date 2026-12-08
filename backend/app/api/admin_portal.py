@@ -47,6 +47,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.services.audit_service import record_audit_log
+from app.services.credit_service import serialize_institute_credit_usage
 from app.services.notification_service import create_notification
 
 router = APIRouter(prefix="/admin", tags=["admin-portal"])
@@ -297,7 +298,20 @@ async def get_institute_dashboard(
         },
         "top_performers": top_performers,
         "attention_needed": attention_needed,
+        "credit_usage": serialize_institute_credit_usage(inst) if inst else None,
     }
+
+
+@router.get("/usage")
+async def get_own_institute_credit_usage(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    inst_id = await _resolve_institute_id(db, admin)
+    inst = await db.get(Institute, inst_id)
+    if not inst:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Institute not found.")
+    return serialize_institute_credit_usage(inst)
 
 
 @router.post("/students", status_code=status.HTTP_201_CREATED)
@@ -1116,6 +1130,7 @@ async def get_institute_subscription_status(
 
     return {
         "razorpay_configured": bool(settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET),
+        "credit_usage": serialize_institute_credit_usage(inst) if inst else None,
         "limits": {
             "max_students": inst.max_students if inst else 500,
             "max_teachers": inst.max_teachers if inst else 25,

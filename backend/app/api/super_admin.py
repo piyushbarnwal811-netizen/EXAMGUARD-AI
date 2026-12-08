@@ -4,10 +4,11 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,10 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.services.audit_service import record_audit_log
+from app.services.credit_service import (
+    apply_credit_management,
+    serialize_institute_credit_usage,
+)
 from app.services.notification_service import create_notification
 
 router = APIRouter(prefix="/super-admin", tags=["super-admin"])
@@ -568,7 +573,7 @@ async def create_platform_institute(
     clean_name = payload.name.strip()
     clean_username = payload.username.strip().lower()
     code_prefix = "".join(ch for ch in clean_name.upper() if ch.isalnum())[:6] or "INST"
-    clean_code = f"{code_prefix}-{int(datetime.now(timezone.utc).timestamp()) % 10000}"
+    clean_code = f"{code_prefix}-{int(datetime.now(timezone.utc).timestamp()) % 10000}-{secrets.token_hex(2).upper()}"
 
     plan = await db.get(SubscriptionPlan, payload.plan_id) if payload.plan_id else None
     if not plan:
@@ -1304,3 +1309,144 @@ async def list_platform_users(
         }
         for u, m_role, inst_name in rows
     ]
+
+
+class CreditManagePayload(BaseModel):
+    operation: str = Field(
+        ...,
+        pattern=r"^(ADD_CREDITS|SET_LIMIT|UPDATE_EXPIRY|RESET_USAGE)$",
+    )
+    amount: int | None = Field(default=None, ge=1, le=1000000)
+    test_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=10000000,
+        validation_alias=AliasChoices("test_limit", "testLimit"),
+    )
+    plan_expiry: datetime | str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("plan_expiry", "planExpiry"),
+    )
+    clear_expiry: bool = Field(default=False, validation_alias=AliasChoices("clear_expiry", "clearExpiry"))
+    confirm: bool = False
+    notes: str | None = Field(default=None, max_length=500)
+
+
+@router.get("/coaching-usage")
+async def get_all_coaching_usage(
+    search: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _admin: dict[str, Any] = Depends(require_super_admin),
+) -> dict[str, Any]:
+    stmt = (
+        select(Institute)
+        .where(
+            Institute.deleted_at.is_(None),
+            func.upper(Institute.code) != "SUPER-ADMIN",
+        )
+        .order_by(Institute.id.desc())
+    )
+    if search and search.strip():
+        q = f"%{search.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Institute.name).like(q),
+                func.lower(Institute.code).like(q),
+                func.lower(Institute.username).like(q),
+            )
+        )
+    rows = (await db.execute(stmt)).scalars().all()
+    now_utc = datetime.now(timezone.utc)
+    serialized = [serialize_institute_credit_usage(inst, now=now_utc) for inst in rows]
+    if status_filter and status_filter.strip():
+        sf = status_filter.strip().lower()
+        serialized = [item for item in serialized if item["status"].lower() == sf]
+
+    return {
+        "summary": {
+            "total_institutes": len(serialized),
+            "active_count": sum(1 for x in serialized if x["status"] == "Active"),
+            "limit_reached_count": sum(1 for x in serialized if x["status"] == "Limit Reached"),
+            "expired_count": sum(1 for x in serialized if x["status"] == "Expired"),
+            "total_credits_allocated": sum(x["test_limit"] for x in serialized),
+            "total_tests_used": sum(x["tests_used"] for x in serialized),
+            "total_remaining_credits": sum(x["remaining_credits"] for x in serialized),
+        },
+        "institutes": serialized,
+    }
+
+
+async def _handle_manage_coaching_credits(
+    institute_id: int,
+    payload: CreditManagePayload,
+    request: Request,
+    db: AsyncSession,
+    admin: dict[str, Any],
+) -> dict[str, Any]:
+    inst = await db.get(Institute, institute_id)
+    if not inst or inst.deleted_at is not None or (inst.code and inst.code.upper() == "SUPER-ADMIN"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coaching institute not found.")
+
+    diff = await apply_credit_management(
+        db,
+        inst,
+        payload.operation,
+        amount=payload.amount,
+        test_limit=payload.test_limit,
+        plan_expiry=payload.plan_expiry,
+        clear_expiry=payload.clear_expiry,
+        confirm=payload.confirm,
+    )
+    await record_audit_log(
+        db,
+        action=f"SUPER_ADMIN_CREDIT_{payload.operation}",
+        resource_type="institute",
+        resource_id=inst.id,
+        actor_user_id=admin.get("user_id"),
+        actor_identifier=str(admin.get("sub") or "superadmin"),
+        actor_role="SUPER_ADMIN",
+        institute_id=inst.id,
+        details={"before": diff["before"], "after": diff["after"], "notes": payload.notes},
+        ip_address=get_client_ip(request),
+    )
+    await create_notification(
+        db,
+        institute_id=inst.id,
+        target_role="INSTITUTE_ADMIN",
+        title="Test Credits Updated",
+        message=(
+            f"Platform Super Admin updated your test credits ({payload.operation.replace('_', ' ')}): "
+            f"{diff['after']['tests_used']}/{diff['after']['test_limit']} used."
+        ),
+        category="CREDITS",
+    )
+    await db.commit()
+    await db.refresh(inst)
+    return {
+        "status": "updated",
+        "operation": payload.operation,
+        "institute": serialize_institute_credit_usage(inst),
+    }
+
+
+@router.patch("/institutes/{institute_id}/credits")
+async def patch_manage_coaching_credits(
+    institute_id: int,
+    payload: CreditManagePayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_super_admin),
+) -> dict[str, Any]:
+    return await _handle_manage_coaching_credits(institute_id, payload, request, db, admin)
+
+
+@router.put("/institutes/{institute_id}/credits")
+async def put_manage_coaching_credits(
+    institute_id: int,
+    payload: CreditManagePayload,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_super_admin),
+) -> dict[str, Any]:
+    return await _handle_manage_coaching_credits(institute_id, payload, request, db, admin)
