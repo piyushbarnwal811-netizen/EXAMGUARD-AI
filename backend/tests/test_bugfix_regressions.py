@@ -490,3 +490,111 @@ def test_latest_exam_excel_export_excludes_previous_test_students(client):
     assert exported_rolls == ["SEP-NEW-2"]
 
 
+def test_batch_answer_submit_50_and_duplicate_roll_no_across_institutes(client):
+    import asyncio
+
+    sa_hdr = _super_admin_headers(client)
+    i1 = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Institute Alpha Roll", "username": "alpharoll1", "password": "Password123"},
+    ).json()
+    i2 = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Institute Beta Roll", "username": "betaroll2", "password": "Password123"},
+    ).json()
+    for iid in (i1["id"], i2["id"]):
+        client.patch(
+            f"/api/super-admin/institutes/{iid}/credits",
+            headers=sa_hdr,
+            json={"operation": "ADD_CREDITS", "amount": 50},
+        )
+
+    tok1 = client.post("/api/auth/admin-login", json={"username": "alpharoll1", "password": "Password123"}).json()["access_token"]
+    tok2 = client.post("/api/auth/admin-login", json={"username": "betaroll2", "password": "Password123"}).json()["access_token"]
+    h1 = {"Authorization": f"Bearer {tok1}"}
+    h2 = {"Authorization": f"Bearer {tok2}"}
+
+    pub1 = client.post("/api/exam/admin/publish-coaching-exam", headers=h1, json={"coaching_name": "Institute Alpha Roll", "exam_title": "Alpha Exam", "duration_minutes": 60}).json()
+    pub2 = client.post("/api/exam/admin/publish-coaching-exam", headers=h2, json={"coaching_name": "Institute Beta Roll", "exam_title": "Beta Exam", "duration_minutes": 60}).json()
+
+    # Seed 50 questions for Institute Alpha
+    async def seed_50():
+        async with AsyncSessionLocal() as db:
+            q_ids = []
+            for idx in range(50):
+                q = Question(
+                    institute_id=i1["id"],
+                    question_text=f"Batch Q{idx + 1}",
+                    option_a="A1",
+                    option_b="B1",
+                    option_c="C1",
+                    option_d="D1",
+                    correct_option="A",
+                )
+                db.add(q)
+                await db.flush()
+                q_ids.append(q.id)
+            await db.commit()
+            return q_ids
+
+    q_ids = asyncio.run(seed_50())
+
+    # Both Institute Alpha and Institute Beta onboard a student with identical roll_no "01"
+    s1 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Rohan Alpha", "roll_no": "01", "coaching_name": "Institute Alpha Roll", "exam_id": pub1["slug"]},
+    )
+    assert s1.status_code == 200, s1.text
+    s2 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Sohan Beta", "roll_no": "01", "coaching_name": "Institute Beta Roll", "exam_id": pub2["slug"]},
+    )
+    assert s2.status_code == 200, s2.text
+
+    stu1_hdr = {"Authorization": f"Bearer {s1.json()['access_token']}"}
+    batch_res = client.post(
+        "/api/exam/answers/batch",
+        headers=stu1_hdr,
+        json={"answers": [{"question_id": qid, "selected_option": "A"} for qid in q_ids]},
+    )
+    assert batch_res.status_code == 200, batch_res.text
+    assert batch_res.json()["saved_count"] == 50
+
+    end_res = client.post("/api/exam/timestamp?event=EXAM_END", headers=stu1_hdr)
+    assert end_res.status_code == 200
+    assert client.get("/api/exam/session-status", headers=stu1_hdr).json()["is_submitted"] is True
+
+    # Re-entering same submitted exam must return 409, NOT re-open the exam
+    reopen = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Rohan Alpha", "roll_no": "01", "coaching_name": "Institute Alpha Roll", "exam_id": pub1["slug"]},
+    )
+    assert reopen.status_code == 409
+
+    # Both Alpha and Beta see their own "01" student submission!
+    subs1 = client.get(f"/api/exam/admin/coaching-submissions?exam_id={pub1['exam_id']}", headers=h1).json()
+    subs2 = client.get(f"/api/exam/admin/coaching-submissions?exam_id={pub2['exam_id']}", headers=h2).json()
+    assert len(subs1) == 1
+    assert subs1[0]["name"] == "Rohan Alpha"
+    assert subs1[0]["answered_count"] == 50
+    assert subs1[0]["correct_count"] == 50
+    assert len(subs2) == 1
+    assert subs2[0]["name"] == "Sohan Beta"
+
+    # Clicking Download Excel in Exam History (synthetic contest_id = 9000 + exam.id) must return 200 XLSX for THAT exam only!
+    hist_export = client.get(f"/api/admin/export?contest_id={9000 + pub1['exam_id']}", headers=h1)
+    assert hist_export.status_code == 200, hist_export.text
+    wb_hist = openpyxl.load_workbook(io.BytesIO(hist_export.content))
+    ws_hist = wb_hist["Candidate Results"]
+    assert ws_hist.cell(row=2, column=1).value == "01"
+    assert ws_hist.cell(row=2, column=2).value == "Rohan Alpha"
+
+    # Synthetic ID for non-existent contest or empty export must also return 200 cleanly (never 500)
+    empty_hist = client.get("/api/admin/export?contest_id=9999", headers=h1)
+    assert empty_hist.status_code == 200
+
+
+
+

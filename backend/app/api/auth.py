@@ -650,7 +650,7 @@ async def coaching_candidate_onboard(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     client_ip = get_client_ip(request)
-    check_rate_limit(f"onboard:{client_ip}", settings.LOGIN_RATE_LIMIT_PER_MINUTE * 2)
+    check_rate_limit(f"onboard:{client_ip}", max(250, settings.LOGIN_RATE_LIMIT_PER_MINUTE * 5))
 
     roll_no = payload.roll_no.strip().upper()
     name = payload.name.strip()
@@ -703,13 +703,57 @@ async def coaching_candidate_onboard(
                 )
             resolved_institute_id = matched_inst.id
 
+    # If opened via generic link without exam slug, attach to institute's active LIVE exam
+    if exam_record is None and resolved_institute_id is not None:
+        exam_record = (
+            await db.execute(
+                select(Exam)
+                .where(Exam.institute_id == resolved_institute_id, Exam.status == "LIVE")
+                .order_by(Exam.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
     duration_minutes = exam_record.duration_minutes if exam_record else 60
 
     contact = (payload.contact or "").strip()
     email = contact if "@" in contact else f"{roll_no.lower()}@student.examguard.ai"
 
-    result = await db.execute(select(Student).where(Student.roll_no == roll_no))
-    student = result.scalar_one_or_none()
+    # Look up student scoped to this institute first so duplicate roll_no across coachings never collide
+    student = None
+    if resolved_institute_id is not None:
+        student = (
+            await db.execute(
+                select(Student).where(
+                    Student.roll_no == roll_no,
+                    Student.institute_id == resolved_institute_id,
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if not student:
+            scoped_roll = f"{roll_no}#I{resolved_institute_id}"[:50]
+            student = (
+                await db.execute(
+                    select(Student).where(
+                        Student.roll_no == scoped_roll,
+                        Student.institute_id == resolved_institute_id,
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+
+    if not student:
+        existing_global_roll = (
+            await db.execute(select(Student).where(Student.roll_no == roll_no).limit(1))
+        ).scalar_one_or_none()
+        if existing_global_roll is not None:
+            if existing_global_roll.institute_id is None or (
+                resolved_institute_id is not None and existing_global_roll.institute_id == resolved_institute_id
+            ):
+                student = existing_global_roll
+            elif resolved_institute_id is not None:
+                roll_no = f"{roll_no}#I{resolved_institute_id}"[:50]
+        elif resolved_institute_id is None:
+            student = existing_global_roll
 
     if not student:
         # Guard against duplicate emails across two different roll numbers
@@ -717,14 +761,14 @@ async def coaching_candidate_onboard(
             await db.execute(select(Student.id).where(Student.email == email))
         ).scalar_one_or_none()
         safe_email = (
-            f"{roll_no.lower()}@student.examguard.ai" if email_conflict else email
+            f"{roll_no.lower().replace('#', '.')}@student.examguard.ai" if email_conflict else email
         )
         if safe_email != email:
             fallback_conflict = (
                 await db.execute(select(Student.id).where(Student.email == safe_email))
             ).scalar_one_or_none()
             if fallback_conflict:
-                safe_email = f"{roll_no.lower()}.{int(datetime.now(timezone.utc).timestamp())}@student.examguard.ai"
+                safe_email = f"{roll_no.lower().replace('#', '.')}.{int(datetime.now(timezone.utc).timestamp())}@student.examguard.ai"
 
         student = Student(
             institute_id=resolved_institute_id,
@@ -738,7 +782,6 @@ async def coaching_candidate_onboard(
         try:
             await db.flush()
         except IntegrityError:
-            # Concurrent race condition: another onboarding created this roll_no simultaneously
             await db.rollback()
             student = (await db.execute(select(Student).where(Student.roll_no == roll_no))).scalar_one()
     else:

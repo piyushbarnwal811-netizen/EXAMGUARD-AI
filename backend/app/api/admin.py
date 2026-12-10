@@ -383,6 +383,15 @@ async def _upsert_imported_students(
     return inserted, updated, imported_students
 
 
+_ILLEGAL_EXCEL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _excel_safe(value: object) -> object:
+    if isinstance(value, str):
+        return _ILLEGAL_EXCEL_CHARS_RE.sub("", value)
+    return value
+
+
 def _iso(value: datetime | None) -> str:
     if value is None:
         return ""
@@ -457,7 +466,7 @@ def _build_report_rows(
     latest_session_by_student: dict[int, ExamSession] = {}
     for session in sessions:
         current = latest_session_by_student.get(session.student_id)
-        if current is None or session.start_time > current.start_time:
+        if current is None or _as_aware_utc(session.start_time) > _as_aware_utc(current.start_time):
             latest_session_by_student[session.student_id] = session
 
     logs_by_student: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -470,18 +479,18 @@ def _build_report_rows(
         logs_by_student[log.student_id][log.event_type] += 1
         if log.event_type == "MOBILE_DEVICE_DETECTED":
             current = mobile_detected_at_by_student.get(log.student_id)
-            if current is None or log.timestamp < current:
+            if current is None or _as_aware_utc(log.timestamp) < _as_aware_utc(current):
                 mobile_detected_at_by_student[log.student_id] = log.timestamp
         if log.event_type == "MOBILE_DEVICE_BLOCKED":
             current = mobile_blocked_at_by_student.get(log.student_id)
-            if current is None or log.timestamp < current:
+            if current is None or _as_aware_utc(log.timestamp) < _as_aware_utc(current):
                 mobile_blocked_at_by_student[log.student_id] = log.timestamp
         if log.event_type == "MOBILE_PHONE_DETECTED":
             first = mobile_phone_detected_at_by_student.get(log.student_id)
             latest = mobile_phone_latest_detected_at_by_student.get(log.student_id)
-            if first is None or log.timestamp < first:
+            if first is None or _as_aware_utc(log.timestamp) < _as_aware_utc(first):
                 mobile_phone_detected_at_by_student[log.student_id] = log.timestamp
-            if latest is None or log.timestamp > latest:
+            if latest is None or _as_aware_utc(log.timestamp) > _as_aware_utc(latest):
                 mobile_phone_latest_detected_at_by_student[log.student_id] = log.timestamp
         if log.event_type in AI_CHEATING_EVENTS:
             ai_logs_by_student[log.student_id].append(log)
@@ -495,7 +504,7 @@ def _build_report_rows(
     for submission in submissions or []:
         submission_count_by_student[submission.student_id] += 1
         current = latest_submission_by_student.get(submission.student_id)
-        if current is None or submission.submitted_at > current.submitted_at:
+        if current is None or _as_aware_utc(submission.submitted_at) > _as_aware_utc(current.submitted_at):
             latest_submission_by_student[submission.student_id] = submission
 
     question_ids = [question.id for question in questions]
@@ -1213,8 +1222,11 @@ async def exam_history(
 
 
 def _format_report_worksheet(worksheet) -> None:
+    if not worksheet or worksheet.max_row < 1 or worksheet.max_column < 1:
+        return
     worksheet.freeze_panes = "A2"
-    worksheet.auto_filter.ref = worksheet.dimensions
+    if worksheet.dimensions and worksheet.max_column >= 1:
+        worksheet.auto_filter.ref = worksheet.dimensions
     worksheet.sheet_view.showGridLines = False
     worksheet.row_dimensions[1].height = 30
 
@@ -1255,6 +1267,32 @@ async def export_excel_report(
     admin: dict[str, object] = Depends(require_admin),
 ):
     tenant_id = require_tenant_institute_id(admin)
+    # Handle synthetic coaching ExamHistory IDs (9000 + exam.id or 8000..8999 legacy coaching rows)
+    if contest_id is not None and contest_id >= 8000:
+        from app.api.exam import export_coaching_results
+
+        if contest_id >= 9000:
+            candidate_exam_id = contest_id - 9000
+            matched_exam = await db.get(Exam, candidate_exam_id)
+            if matched_exam:
+                if tenant_id is not None and matched_exam.institute_id not in (None, tenant_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: Exam belongs to another institute.",
+                    )
+                return await export_coaching_results(
+                    exam_id=matched_exam.id,
+                    latest_only=False,
+                    db=db,
+                    admin=admin,
+                )
+        return await export_coaching_results(
+            exam_id=None,
+            latest_only=False,
+            db=db,
+            admin=admin,
+        )
+
     contest: CodingContest | None = None
     if contest_id is not None:
         contest = await db.get(CodingContest, contest_id)
@@ -1343,10 +1381,20 @@ async def export_excel_report(
         submissions,
         contest,
     )
+    safe_rows = [
+        {k: _excel_safe(v) for k, v in r.items()}
+        for r in rows
+    ]
     filename = _report_filename(contest)
     import pandas as pd
     out = io.BytesIO()
-    dataframe = pd.DataFrame(list(rows))
+    dataframe = (
+        pd.DataFrame(safe_rows)
+        if safe_rows
+        else pd.DataFrame(
+            columns=["roll_no", "name", "email", "score", "total_questions", "score_percent"]
+        )
+    )
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         dataframe.to_excel(writer, index=False)
         _format_report_worksheet(writer.sheets["Sheet1"])

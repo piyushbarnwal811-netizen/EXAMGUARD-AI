@@ -953,19 +953,74 @@
           if (!studentRoll) return;
           try {
             localStorage.setItem(`examguard_answers_${examId}_${studentRoll}`, JSON.stringify(selectedAnswers));
+            localStorage.setItem(`examguard_unsynced_${examId}_${studentRoll}`, JSON.stringify(unsyncedAnswers));
             localStorage.setItem(`examguard_marked_${examId}_${studentRoll}`, JSON.stringify([...markedForReview]));
             localStorage.setItem(`examguard_current_q_${examId}_${studentRoll}`, String(currentIndex));
           } catch (_) {}
         }
 
+        async function flushAllSelectedAnswers(onlyUnsynced = false) {
+          const token = localStorage.getItem("examguard_token");
+          if (!token) return true;
+
+          const sourceObj = onlyUnsynced ? unsyncedAnswers : selectedAnswers;
+          const entries = Object.entries(sourceObj).filter(([qid, opt]) => Number(qid) > 0 && opt);
+          if (!entries.length) return true;
+
+          const answersPayload = entries.map(([qid, opt]) => ({
+            question_id: Number(qid),
+            selected_option: String(opt).trim().toUpperCase(),
+          }));
+
+          // 1. Primary: Atomic batch endpoint saves ALL 50+ answers in a single DB transaction
+          try {
+            const batchRes = await fetchWithRetry(`${getApiBase()}/exam/answers/batch`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ answers: answersPayload }),
+            }, 3);
+            if (batchRes.ok) {
+              for (const item of answersPayload) {
+                if (unsyncedAnswers[item.question_id] === item.selected_option) {
+                  delete unsyncedAnswers[item.question_id];
+                }
+              }
+              saveLocalAnswers();
+              return true;
+            }
+          } catch (_) {}
+
+          // 2. Fallback: Individual chunked saves if batch endpoint is unavailable
+          let allOk = true;
+          for (let i = 0; i < answersPayload.length; i += 5) {
+            const chunk = answersPayload.slice(i, i + 5);
+            const results = await Promise.all(
+              chunk.map((item) => syncSingleAnswer(item.question_id, item.selected_option))
+            );
+            if (results.some((ok) => !ok)) allOk = false;
+          }
+          return allOk;
+        }
+
         async function restoreAndSyncAnswers() {
-          // 1. Instant local restore
+          // 1. Instant local restore (including unsynced queue from before reload)
           try {
             const localSaved = localStorage.getItem(`examguard_answers_${examId}_${studentRoll}`);
             if (localSaved) {
               const parsed = JSON.parse(localSaved);
               if (parsed && typeof parsed === "object") {
                 Object.assign(selectedAnswers, parsed);
+              }
+            }
+            const localUnsynced = localStorage.getItem(`examguard_unsynced_${examId}_${studentRoll}`);
+            if (localUnsynced) {
+              const parsedUnsynced = JSON.parse(localUnsynced);
+              if (parsedUnsynced && typeof parsedUnsynced === "object") {
+                Object.assign(unsyncedAnswers, parsedUnsynced);
+                Object.assign(selectedAnswers, parsedUnsynced);
               }
             }
             const localMarked = localStorage.getItem(`examguard_marked_${examId}_${studentRoll}`);
@@ -987,7 +1042,11 @@
           renderCurrentQuestion();
           renderPalette();
 
-          // 2. Safely sync and merge answers from server
+          // 2. Push any locally cached answers that never reached server yet, then merge server state
+          if (Object.keys(selectedAnswers).length > 0) {
+            await flushAllSelectedAnswers(false);
+          }
+
           try {
             const token = localStorage.getItem("examguard_token");
             if (token) {
@@ -1274,9 +1333,19 @@
           if (activeExamSection) activeExamSection.style.display = "none";
           if (onboardingGate) onboardingGate.style.display = "none";
 
-          // Clear local cache for this completed exam
+          // Remove any lockdown / fullscreen guard overlays so they can never trap the receipt screen
+          document
+            .querySelectorAll("[data-mobile-fullscreen-guard], [data-fullscreen-guard], .mobile-lock-fullscreen-guard")
+            .forEach((el) => el.remove());
+
+          // Clear active session tokens and persist permanent completion receipt marker for this exam
           try {
+            localStorage.setItem(
+              `examguard_completed_${examId}_${roll}`,
+              JSON.stringify({ name, roll, coaching, answered, total, submittedAt: new Date().toISOString() })
+            );
             localStorage.removeItem(`examguard_answers_${examId}_${roll}`);
+            localStorage.removeItem(`examguard_unsynced_${examId}_${roll}`);
             localStorage.removeItem(`examguard_marked_${examId}_${roll}`);
             localStorage.removeItem(`examguard_current_q_${examId}_${roll}`);
             localStorage.removeItem("examguard_token");
@@ -1349,7 +1418,22 @@
           }
         }
 
-        // Finalize Exam
+        // Periodic background retry for any unsynced answers
+        setInterval(() => {
+          if (!examFinalized && Object.keys(unsyncedAnswers).length > 0) {
+            flushAllSelectedAnswers(true);
+          }
+        }, 10000);
+        window.addEventListener("online", () => {
+          if (!examFinalized && Object.keys(unsyncedAnswers).length > 0) {
+            flushAllSelectedAnswers(true);
+          }
+        });
+        window.addEventListener("examguard:force-auto-submit", () => {
+          finalizeExam();
+        });
+
+        // Finalize Exam (Batch-save ALL answers BEFORE closing session so zero answers are lost)
         async function finalizeExam() {
           if (examFinalized) return;
           examFinalized = true;
@@ -1357,16 +1441,11 @@
 
           if (btnConfirmSubmit) {
             btnConfirmSubmit.disabled = true;
-            btnConfirmSubmit.textContent = "⏳ Uploading Final Answers...";
+            btnConfirmSubmit.textContent = "⏳ Uploading All Answers...";
           }
 
-          // Retry syncing any pending answers before ending session
-          const pendingEntries = Object.entries(unsyncedAnswers);
-          if (pendingEntries.length) {
-            await Promise.all(
-              pendingEntries.map(([qid, letter]) => syncSingleAnswer(Number(qid), letter))
-            );
-          }
+          // Flush ALL selectedAnswers (not just unsyncedAnswers) before marking EXAM_END
+          await flushAllSelectedAnswers(false);
 
           const token = localStorage.getItem("examguard_token");
           if (token) {
@@ -1375,11 +1454,11 @@
                 method: "POST",
                 headers: { Authorization: `Bearer ${token}` },
                 keepalive: true,
-              }, 3);
+              }, 4);
             } catch (_) {}
           }
 
-          const total = questions.length;
+          const total = maxAttemptQuestions > 0 ? Math.min(questions.length, maxAttemptQuestions) : questions.length;
           const answered = Object.keys(selectedAnswers).length;
           showCompletedReceipt(studentName, studentRoll, coachingName, answered, total);
         }
@@ -1388,6 +1467,19 @@
         (async function checkExistingSession() {
           const token = localStorage.getItem("examguard_token");
           const storedRoll = localStorage.getItem("examguard_roll_no");
+
+          // If this exam was already finalized locally for this candidate, never re-open it
+          if (storedRoll) {
+            try {
+              const completedRaw = localStorage.getItem(`examguard_completed_${examId}_${storedRoll}`);
+              if (completedRaw) {
+                const c = JSON.parse(completedRaw);
+                showCompletedReceipt(c.name || studentName, c.roll || storedRoll, c.coaching || coachingName, c.answered || 0, c.total || 0);
+                return;
+              }
+            } catch (_) {}
+          }
+
           if (!token || !storedRoll) return;
 
           try {

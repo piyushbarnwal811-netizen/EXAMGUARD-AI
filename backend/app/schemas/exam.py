@@ -105,6 +105,10 @@ class AnswerSubmit(BaseModel):
         return value
 
 
+class BatchAnswerSubmit(BaseModel):
+    answers: list[AnswerSubmit] = Field(default_factory=list, max_length=5000)
+
+
 class ResponseOut(BaseModel):
     question_id: int
     selected_option: str

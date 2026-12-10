@@ -40,6 +40,7 @@ from app.services.audit_service import record_audit_log
 from app.services.credit_service import consume_institute_credit_atomic
 from app.schemas.exam import (
     AnswerSubmit,
+    BatchAnswerSubmit,
     BulkQuestionImportResult,
     GenerateAiMcqsRequest,
     PublishCoachingExamRequest,
@@ -259,13 +260,18 @@ async def get_my_answers(
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> dict[str, Any]:
-    """Retrieves all candidate responses directly from database for 100% reload recovery."""
+    """Retrieves all candidate responses for the active session from database for reliable reload recovery."""
     student_id = int(subject["student_id"])
-    result = await db.execute(select(Response).where(Response.student_id == student_id))
+    session = await _latest_session(db, student_id, subject)
+    stmt = select(Response).where(Response.student_id == student_id)
+    if session is not None:
+        stmt = stmt.where(or_(Response.session_id == session.id, Response.session_id.is_(None)))
+    result = await db.execute(stmt)
     responses = result.scalars().all()
     answers_map = {str(r.question_id): r.selected_option for r in responses}
     return {
         "student_id": student_id,
+        "session_id": session.id if session else None,
         "total_answered": len(answers_map),
         "answers": answers_map,
         "synced_at": datetime.now(timezone.utc).isoformat(),
@@ -385,6 +391,11 @@ async def submit_answer(
             if existing:
                 existing.selected_option = payload.selected_option
                 existing.timestamp = submitted_at
+                existing.session_id = session.id
+                if session.institute_id is not None:
+                    existing.institute_id = session.institute_id
+                if session.exam_id is not None:
+                    existing.exam_id = session.exam_id
                 await db.commit()
 
     return ResponseOut(
@@ -393,6 +404,105 @@ async def submit_answer(
         submitted_at=submitted_at,
         saved=True,
     )
+
+
+@router.post("/answers/batch")
+async def submit_answers_batch(
+    payload: BatchAnswerSubmit,
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> dict[str, Any]:
+    """Atomically upserts all candidate answers in one request before final exam submission."""
+    student_id = int(subject["student_id"])
+    session = await _latest_session(db, student_id, subject)
+    if session is None or session.student_id != student_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Active exam session not found or unauthorized.",
+        )
+    if session.end_time is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Exam has already been submitted. Answer modifications are rejected.",
+        )
+
+    duration_mins = int(subject.get("duration_minutes") or 60)
+    grace_seconds = getattr(settings, "AUTO_SUBMIT_GRACE_SECONDS", 60)
+    submitted_at = datetime.now(timezone.utc)
+    session_start = session.start_time
+    session_start = (
+        session_start.replace(tzinfo=timezone.utc)
+        if session_start.tzinfo is None
+        else session_start.astimezone(timezone.utc)
+    )
+    if (submitted_at - session_start).total_seconds() > (duration_mins * 60) + grace_seconds:
+        session.end_time = submitted_at
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Exam time limit has expired. Responses are locked.",
+        )
+
+    # Deduplicate incoming list cleanly (last selection wins)
+    dedup: dict[int, str] = {}
+    for item in payload.answers:
+        dedup[int(item.question_id)] = item.selected_option.strip().upper()
+    if not dedup:
+        return {"saved_count": 0, "total_answered": 0}
+
+    valid_q_ids = set(
+        (
+            await db.execute(select(Question.id).where(Question.id.in_(list(dedup.keys()))))
+        ).scalars().all()
+    )
+    existing_rows = (
+        await db.execute(select(Response).where(Response.student_id == student_id))
+    ).scalars().all()
+    existing_by_qid = {r.question_id: r for r in existing_rows}
+
+    exam_obj = await db.get(Exam, int(session.exam_id)) if session.exam_id else None
+    max_attempt = _extract_max_attempt_questions(exam_obj)
+    session_existing_qids = {
+        r.question_id for r in existing_rows
+        if r.session_id == session.id or r.session_id is None
+    }
+
+    saved_count = 0
+    for qid, opt in dedup.items():
+        if qid not in valid_q_ids:
+            continue
+        existing = existing_by_qid.get(qid)
+        if existing:
+            if existing.question_id not in session_existing_qids and max_attempt and len(session_existing_qids) >= max_attempt:
+                continue
+            existing.selected_option = opt
+            existing.timestamp = submitted_at
+            existing.session_id = session.id
+            if session.institute_id is not None:
+                existing.institute_id = session.institute_id
+            if session.exam_id is not None:
+                existing.exam_id = session.exam_id
+            session_existing_qids.add(qid)
+            saved_count += 1
+        else:
+            if max_attempt and len(session_existing_qids) >= max_attempt:
+                continue
+            db.add(
+                Response(
+                    institute_id=session.institute_id or get_subject_institute_id(subject),
+                    exam_id=session.exam_id or subject.get("exam_id"),
+                    session_id=session.id,
+                    student_id=student_id,
+                    question_id=qid,
+                    selected_option=opt,
+                    timestamp=submitted_at,
+                )
+            )
+            session_existing_qids.add(qid)
+            saved_count += 1
+
+    await db.commit()
+    return {"saved_count": saved_count, "total_answered": len(session_existing_qids)}
 
 
 @router.delete("/answers/{question_id}")
@@ -1259,29 +1369,47 @@ async def _build_coaching_submission_rows(
     exam_id: int | None = None,
     latest_only: bool = False,
 ) -> list[dict]:
-    """Builds candidate submission summaries strictly scoped to the chosen exam/session."""
+    """Builds candidate submission summaries anchored on ExamSession so every tenant attempt appears."""
     target_exam_id = await _resolve_target_coaching_exam_id(db, tenant_id, exam_id, latest_only)
+    my_inst_lower = my_institute_name.strip().lower() if my_institute_name else None
 
+    # 1. Fetch ExamSessions FIRST (never drop sessions due to Student.institute_id collision across coachings)
+    sess_stmt = select(ExamSession).order_by(ExamSession.start_time.desc(), ExamSession.id.desc())
+    if target_exam_id is not None:
+        sess_stmt = sess_stmt.where(ExamSession.exam_id == target_exam_id)
+    if tenant_id is not None:
+        if my_inst_lower:
+            sess_stmt = sess_stmt.where(
+                or_(
+                    ExamSession.institute_id == tenant_id,
+                    ExamSession.institute_id.is_(None),
+                )
+            )
+        else:
+            sess_stmt = sess_stmt.where(ExamSession.institute_id == tenant_id)
+    sessions = (await db.execute(sess_stmt)).scalars().all()
+
+    sess_student_ids = {s.student_id for s in sessions}
     student_stmt = select(Student).order_by(Student.id.desc())
     if tenant_id is not None:
-        student_stmt = student_stmt.where(
-            or_(Student.institute_id == tenant_id, Student.institute_id.is_(None))
-        )
+        if sess_student_ids:
+            student_stmt = student_stmt.where(
+                or_(
+                    Student.id.in_(list(sess_student_ids)),
+                    Student.institute_id == tenant_id,
+                    Student.institute_id.is_(None),
+                )
+            )
+        else:
+            student_stmt = student_stmt.where(
+                or_(Student.institute_id == tenant_id, Student.institute_id.is_(None))
+            )
     students = (await db.execute(student_stmt)).scalars().all()
-    if not students:
+    if not students and not sessions:
         return []
 
     student_by_id = {s.id: s for s in students}
     student_ids = list(student_by_id.keys())
-
-    sess_stmt = (
-        select(ExamSession)
-        .where(ExamSession.student_id.in_(student_ids))
-        .order_by(ExamSession.start_time.desc(), ExamSession.id.desc())
-    )
-    if target_exam_id is not None:
-        sess_stmt = sess_stmt.where(ExamSession.exam_id == target_exam_id)
-    sessions = (await db.execute(sess_stmt)).scalars().all()
 
     inst_questions_cache: dict[tuple[int | None, int | None], list[Question]] = {}
     default_scope_questions = await resolve_questions_for_scope(db, tenant_id, target_exam_id)
@@ -1513,6 +1641,11 @@ async def export_coaching_results(
             "Exam Submission Time": submitted_at,
         })
 
+    _illegal_xml_re = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+    def _safe_cell(val: Any) -> Any:
+        return _illegal_xml_re.sub("", val) if isinstance(val, str) else val
+
     columns = [
         "Roll Number",
         "Student Name",
@@ -1528,7 +1661,8 @@ async def export_coaching_results(
         "Exam Start Time",
         "Exam Submission Time",
     ]
-    df = pd.DataFrame(records, columns=columns)
+    safe_records = [{k: _safe_cell(v) for k, v in rec.items()} for rec in records]
+    df = pd.DataFrame(safe_records, columns=columns)
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="Candidate Results")

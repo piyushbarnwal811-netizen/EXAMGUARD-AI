@@ -159,15 +159,18 @@
         <h2>Exam Locked &amp; Terminated</h2>
         <p>You have exceeded the maximum allowed app/tab switches (3/3). Your exam has been locked and automatically submitted for review.</p>
         <button type="button" class="btn-glow" id="btnLockedDone" style="width:100%;padding:14px;">
-          View Submission Status
+          Finish &amp; Submit Exam
         </button>
       </div>
     `;
     document.body.appendChild(modal);
     modal.querySelector("#btnLockedDone")?.addEventListener("click", () => {
-      window.location.reload();
+      modal.style.display = "none";
+      window.dispatchEvent(new CustomEvent("examguard:force-auto-submit"));
     });
   }
+
+  let fsResumeBypassUntil = 0;
 
   // 7. Fullscreen Guard Overlay if candidate drops out of fullscreen
   function ensureMobileFullscreenGuard() {
@@ -178,6 +181,7 @@
     guard.className = "mobile-lock-fullscreen-guard";
     guard.dataset.mobileFullscreenGuard = "true";
     guard.hidden = true;
+    guard.style.display = "none";
     guard.innerHTML = `
       <div class="mobile-lock-modal">
         <div class="mobile-lock-icon">📱</div>
@@ -191,8 +195,10 @@
     document.body.appendChild(guard);
 
     guard.querySelector("#btnResumeMobileFS")?.addEventListener("click", async () => {
-      await requestMobileFullscreen();
+      fsResumeBypassUntil = Date.now() + 2500;
       guard.hidden = true;
+      guard.style.display = "none";
+      await requestMobileFullscreen();
       acquireScreenWakeLock();
     });
 
@@ -200,15 +206,25 @@
   }
 
   function monitorMobileFullscreen() {
+    const docEl = document.documentElement;
+    const fsSupported = Boolean(docEl.requestFullscreen || docEl.webkitRequestFullscreen);
+    if (!fsSupported) return;
+
     const checkFS = () => {
-      if (!mobileLockdownActive) return;
-      const isFS = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
       const guard = ensureMobileFullscreenGuard();
+      if (!mobileLockdownActive || Date.now() < fsResumeBypassUntil) {
+        guard.hidden = true;
+        guard.style.display = "none";
+        return;
+      }
+      const isFS = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
       if (!isFS) {
         guard.hidden = false;
+        guard.style.display = "flex";
         triggerMobileViolation("FULLSCREEN_EXIT", "Student exited mobile fullscreen.");
       } else {
         guard.hidden = true;
+        guard.style.display = "none";
       }
     };
 
@@ -260,6 +276,11 @@
   function deactivateMobileLockdown() {
     mobileLockdownActive = false;
     releaseScreenWakeLock();
+    const guard = document.querySelector("[data-mobile-fullscreen-guard]");
+    if (guard) {
+      guard.hidden = true;
+      guard.style.display = "none";
+    }
   }
 
   // Expose to window

@@ -288,5 +288,9 @@ test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and i
   assert.match(adminLive, /\/v1\/invigilator\/\$\{encodeURIComponent\(examId\)\}\/matrix/);
   assert.match(mcqHtml, /maxAttemptQuestions/);
   assert.match(mcqHtml, /clearSingleAnswer/);
+  assert.match(mcqHtml, /\/exam\/answers\/batch/);
+  assert.match(mcqHtml, /examguard_completed_/);
   assert.match(mainJs, /coachingSubmissionExamFilter/);
+  const styleCss = read("src/css/style.css");
+  assert.match(styleCss, /\.mobile-lock-fullscreen-guard\[hidden\]/);
 });

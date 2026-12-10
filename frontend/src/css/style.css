@@ -955,6 +955,11 @@ select:disabled {
   width: 100%;
 }
 
+.fullscreen-guard[hidden],
+.mobile-lock-fullscreen-guard[hidden] {
+  display: none !important;
+}
+
 .fullscreen-guard {
   align-items: center;
   background: rgba(2, 6, 23, 0.92);
@@ -2694,6 +2699,9 @@ tr:hover td {
   justify-content: center;
   padding: 24px;
   animation: fadeInModal 0.25s ease-out;
+}
+.mobile-lock-fullscreen-guard[hidden] {
+  display: none !important;
 }
 
 .mobile-lock-modal {
