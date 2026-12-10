@@ -121,6 +121,7 @@ class ExamManagePayload(BaseModel):
     passing_marks: float = Field(default=0.0, ge=0.0)
     negative_marking: float = Field(default=0.0, ge=0.0)
     max_attempts: int = Field(default=1, ge=1, le=50)
+    max_attempt_questions: int | None = Field(default=None, ge=1, le=5000)
     randomize_questions: bool = False
     randomize_options: bool = False
     proctor_config: dict[str, bool] = Field(
@@ -214,7 +215,9 @@ async def get_institute_dashboard(
         await db.execute(select(func.count(ExamLog.id)).where(ExamLog.institute_id == inst_id))
     ).scalar_one()
 
-    # Compute student scores per session
+    from app.api.exam import _extract_max_attempt_questions, effective_paper_target, resolve_questions_for_scope
+
+    # Compute student scores per session against the FULL exam paper (or max_attempt_questions target)
     stu_ids = list({s.student_id for s, _ in sessions})
     res_map: dict[int, list[tuple[Response, Question]]] = {}
     if stu_ids:
@@ -228,16 +231,34 @@ async def get_institute_dashboard(
         for r, q in all_resp:
             res_map.setdefault(r.student_id, []).append((r, q))
 
+    inst_default_paper = await resolve_questions_for_scope(db, inst_id, None)
+    exam_paper_cache: dict[int, list[Question]] = {}
+    exam_obj_map = {e.id: e for e in exams}
+
     student_scores: list[dict[str, Any]] = []
     exam_scores: dict[int, list[float]] = {}
     for sess, stu in sessions:
-        pairs = res_map.get(stu.id, [])
+        if sess.exam_id:
+            if sess.exam_id not in exam_paper_cache:
+                exam_paper_cache[sess.exam_id] = await resolve_questions_for_scope(db, inst_id, sess.exam_id)
+            paper = exam_paper_cache[sess.exam_id]
+        else:
+            paper = inst_default_paper
+        paper_ids = {q.id for q in paper}
+
+        raw_pairs = res_map.get(stu.id, [])
+        pairs = [
+            (r, q) for r, q in raw_pairs
+            if (r.session_id == sess.id or r.session_id is None) and (not paper_ids or q.id in paper_ids)
+        ]
+        max_att = _extract_max_attempt_questions(exam_obj_map.get(sess.exam_id)) if sess.exam_id else None
+        _, target_max_m = effective_paper_target(paper, max_att)
+        max_m = target_max_m if target_max_m > 0 else sum(float(q.marks) for _, q in pairs)
         if pairs:
             earned = sum(
                 (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
                 for r, q in pairs
             )
-            max_m = sum(q.marks for _, q in pairs)
             pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
         else:
             pct = 0.0
@@ -790,6 +811,10 @@ async def create_institute_exam(
 
     slug_base = "".join(c.lower() if c.isalnum() else "-" for c in payload.title.strip()).strip("-")[:50] or "exam"
     slug = f"{slug_base}-{inst_id}-{secrets.token_hex(3)}"
+    proctor_cfg = dict(payload.proctor_config)
+    if payload.max_attempt_questions is not None:
+        proctor_cfg["max_attempt_questions"] = payload.max_attempt_questions
+
     exam = Exam(
         institute_id=inst_id,
         slug=slug,
@@ -808,7 +833,7 @@ async def create_institute_exam(
         max_attempts=payload.max_attempts,
         randomize_questions=payload.randomize_questions,
         randomize_options=payload.randomize_options,
-        proctor_config_json=json.dumps(payload.proctor_config),
+        proctor_config_json=json.dumps(proctor_cfg),
         instructions=payload.instructions,
         enrollment_mode=payload.enrollment_mode,
         status=payload.status,
@@ -966,6 +991,13 @@ async def get_exam_analytics(
         )
     ).all()
 
+    from app.api.exam import _extract_max_attempt_questions, effective_paper_target, resolve_questions_for_scope
+
+    paper_questions = await resolve_questions_for_scope(db, inst_id, exam_id)
+    paper_ids = {q.id for q in paper_questions}
+    max_att = _extract_max_attempt_questions(exam)
+    target_q_cnt, paper_max_marks = effective_paper_target(paper_questions, max_att)
+
     rank_list = []
     q_accuracy: dict[int, dict[str, Any]] = {}
     for sess, stu in sessions:
@@ -973,13 +1005,18 @@ async def get_exam_analytics(
             await db.execute(
                 select(Response, Question)
                 .join(Question, Question.id == Response.question_id)
-                .where(Response.student_id == stu.id)
+                .where(
+                    Response.student_id == stu.id,
+                    (Response.session_id == sess.id) | (Response.session_id.is_(None)),
+                )
             )
         ).all()
+        if paper_ids:
+            pairs = [(r, q) for r, q in pairs if q.id in paper_ids or r.session_id == sess.id]
         earned = 0.0
-        max_m = 0.0
+        answered_max = 0.0
         for r, q in pairs:
-            max_m += q.marks
+            answered_max += float(q.marks)
             bucket = q_accuracy.setdefault(
                 q.id, {"question_id": q.id, "question_text": q.question_text[:80], "attempts": 0, "correct": 0}
             )
@@ -989,12 +1026,15 @@ async def get_exam_analytics(
                 earned += r.marks_awarded if r.marks_awarded is not None else q.marks
             else:
                 earned += r.marks_awarded if r.marks_awarded is not None else -q.negative_marks
+        max_m = paper_max_marks if paper_max_marks > 0 else answered_max
         pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
         rank_list.append(
             {
                 "student_id": stu.id,
                 "roll_no": stu.roll_no,
                 "name": stu.name,
+                "answered_count": len(pairs),
+                "total_questions": target_q_cnt if target_q_cnt > 0 else len(pairs),
                 "score": round(earned, 2),
                 "max_marks": round(max_m, 2),
                 "percentage": pct,

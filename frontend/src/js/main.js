@@ -1004,10 +1004,15 @@ function downloadBlob(blob, filename) {
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
+  link.style.display = "none";
   document.body.appendChild(link);
   link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    try {
+      link.remove();
+    } catch (_) {}
+    URL.revokeObjectURL(url);
+  }, 15000);
 }
 
 function filenameFromDisposition(headerValue, fallback) {
@@ -1083,13 +1088,46 @@ async function loadExamHistory() {
   }
 }
 
+function getCoachingExamFilterQuery() {
+  const sel = qs("#coachingSubmissionExamFilter");
+  const val = sel ? sel.value : "latest";
+  if (val === "all") return "";
+  if (val === "latest" || !val) return "?latest_only=true";
+  return `?exam_id=${encodeURIComponent(val)}`;
+}
+
+async function loadCoachingExamFilterOptions() {
+  const sel = qs("#coachingSubmissionExamFilter");
+  if (!sel || !getToken()) return;
+  try {
+    const exams = await getJson("/exam/admin/coaching-exams");
+    if (!Array.isArray(exams)) return;
+    const prev = sel.value || "latest";
+    const opts = [
+      `<option value="latest">✨ Latest Generated Test Only</option>`,
+      ...exams.map(
+        (ex) => `<option value="${Number(ex.id)}">📝 ${escapeHtml(ex.title)} (${Number(ex.candidate_count || 0)} joined)</option>`
+      ),
+      `<option value="all">📚 All Tests Combined</option>`,
+    ];
+    sel.innerHTML = opts.join("");
+    if ([...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = "latest";
+    }
+  } catch (_) {}
+}
+
 async function loadCoachingSubmissions() {
   const tbody = qs("#coachingSubmissionsTableBody");
   const countEl = qs("#coachingSubmissionsCount");
   if (!tbody || !getToken()) return;
 
+  await loadCoachingExamFilterOptions();
   try {
-    const list = await getJson("/exam/admin/coaching-submissions");
+    const filterQ = getCoachingExamFilterQuery();
+    const list = await getJson(`/exam/admin/coaching-submissions${filterQ}`);
     const submissions = Array.isArray(list) ? list : [];
     if (countEl) countEl.textContent = submissions.length;
 
@@ -1116,7 +1154,7 @@ async function loadCoachingSubmissions() {
           : "";
 
         const scoreText = item.total_questions > 0
-          ? `<strong>${item.correct_count}</strong> / ${item.total_questions} Correct`
+          ? `<strong>${item.correct_count}</strong> / ${item.total_questions} Correct<div class="muted" style="font-size:0.74rem;">${item.answered_count} Solved / ${item.total_questions}</div>`
           : `${item.answered_count} Answered`;
 
         const pctText = item.total_questions > 0 ? `${item.score_percentage}%` : "-";
@@ -1474,7 +1512,8 @@ async function downloadReport(contestId = null, fallbackFilename = "Exam_Report.
 async function downloadCandidateResults() {
   showToast("📥 Generating candidate results Excel...", "info", 2000);
   try {
-    const response = await apiFetch("/exam/admin/export-coaching-results", {
+    const filterQ = getCoachingExamFilterQuery();
+    const response = await apiFetch(`/exam/admin/export-coaching-results${filterQ}`, {
       headers: authHeaders(),
     });
     if (!response.ok) {
@@ -2597,11 +2636,14 @@ function wireMcqStudio() {
 
     const strictSafeBrowser = Boolean(qs("#pubStrictSeb")?.checked);
     const blockMobile = Boolean(qs("#pubBlockMobile")?.checked);
+    const rawMaxAttempt = qs("#pubMaxAttemptQuestions")?.value?.trim();
+    const maxAttemptQuestions = rawMaxAttempt && Number(rawMaxAttempt) > 0 ? Number(rawMaxAttempt) : null;
 
     const payload = {
       coaching_name: coachingName,
       exam_title: examTitle,
       duration_minutes: duration,
+      max_attempt_questions: maxAttemptQuestions,
       strict_safe_browser: strictSafeBrowser,
       block_mobile: blockMobile,
     };
@@ -2617,6 +2659,9 @@ function wireMcqStudio() {
         exam: examTitle,
         duration: String(duration),
       });
+      if (maxAttemptQuestions) {
+        qParams.set("max_attempt", String(maxAttemptQuestions));
+      }
       if (strictSafeBrowser && blockMobile) {
         qParams.set("strict_mode", "1");
       } else {
@@ -2627,6 +2672,11 @@ function wireMcqStudio() {
       try {
         const res = await postJson("/exam/admin/publish-coaching-exam", payload);
         if (res.slug) qParams.set("exam_id", res.slug);
+        if (res.exam_id) {
+          const sel = qs("#coachingSubmissionExamFilter");
+          if (sel) sel.value = String(res.exam_id);
+        }
+        loadCoachingSubmissions();
       } catch (backendErr) {
         console.warn("Backend publish fallback to direct client link:", backendErr);
       }
@@ -3076,6 +3126,10 @@ document.addEventListener("DOMContentLoaded", () => {
   qs("#btnRefreshCoachingSubmissions")?.addEventListener("click", () => {
     loadCoachingSubmissions();
     showToast("Submissions refreshed!", "info", 1500);
+  });
+
+  qs("#coachingSubmissionExamFilter")?.addEventListener("change", () => {
+    loadCoachingSubmissions();
   });
   qs("[data-exam-history]")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-download-exam-report]");

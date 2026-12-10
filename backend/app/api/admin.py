@@ -1304,7 +1304,6 @@ async def export_excel_report(
     else:
         sess_stmt = select(ExamSession).order_by(ExamSession.start_time)
         log_stmt = select(ExamLog).order_by(ExamLog.timestamp)
-        q_stmt = select(Question).order_by(Question.id)
         resp_stmt = (
             select(Response, Question)
             .join(Question, Response.question_id == Question.id)
@@ -1325,12 +1324,13 @@ async def export_excel_report(
                 sess_stmt = sess_stmt.where(ExamSession.id == -1)
                 log_stmt = log_stmt.where(ExamLog.id == -1)
                 resp_stmt = resp_stmt.where(Response.id == -1)
-                sub_stmt = sub_stmt.where(CodeSubmission.id == -1)
-            q_stmt = q_stmt.where(Question.institute_id == tenant_id)
+            sub_stmt = sub_stmt.where(CodeSubmission.id == -1)
+
+        from app.api.exam import resolve_questions_for_scope
 
         sessions = (await db.execute(sess_stmt)).scalars().all()
         logs = (await db.execute(log_stmt)).scalars().all()
-        questions = (await db.execute(q_stmt)).scalars().all()
+        questions = await resolve_questions_for_scope(db, tenant_id, None)
         responses = (await db.execute(resp_stmt)).all()
         submissions = (await db.execute(sub_stmt)).scalars().all()
 
@@ -1414,7 +1414,13 @@ async def create_institute(
             detail="Is naam ya username ka coaching account pehle se bana hua hai (Duplicate institute name or username).",
         )
 
-    slug_code = re.sub(r"[^A-Za-z0-9]+", "-", clean_name).strip("-").upper()
+    base_slug = re.sub(r"[^A-Za-z0-9]+", "-", clean_name).strip("-").upper()[:48] or "INST"
+    slug_code = base_slug
+    while (
+        await db.execute(select(Institute.id).where(func.lower(Institute.code) == slug_code.lower()))
+    ).scalar_one_or_none():
+        slug_code = f"{base_slug[:40]}-{secrets.token_hex(2).upper()}"
+
     pw_hash = hash_secret(payload.password)
     institute = Institute(
         name=clean_name,
@@ -1428,12 +1434,26 @@ async def create_institute(
         status="ACTIVE",
     )
     db.add(institute)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate institute name, code, or username.",
+        ) from exc
     db.add(InstituteSettings(institute_id=institute.id))
 
     user_email = (institute.email or f"{clean_username}@institute.examguard.ai").lower()
     existing_user = (
-        await db.execute(select(User).where(func.lower(User.email) == user_email))
+        await db.execute(
+            select(User).where(
+                or_(
+                    func.lower(User.email) == user_email,
+                    func.lower(User.username) == clean_username,
+                )
+            ).limit(1)
+        )
     ).scalar_one_or_none()
     if not existing_user:
         user = User(
@@ -1449,6 +1469,8 @@ async def create_institute(
         await db.flush()
     else:
         user = existing_user
+        user.password_hash = pw_hash
+        user.is_active = True
 
     db.add(
         InstituteMembership(

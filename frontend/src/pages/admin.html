@@ -260,6 +260,7 @@
               <label>Passing Marks <input name="passing_marks" type="number" step="0.5" value="20" /></label>
               <label>Negative Marking <input name="negative_marking" type="number" step="0.25" value="0" /></label>
               <label>Max Attempts <input name="max_attempts" type="number" min="1" value="1" /></label>
+              <label>Solve Any N Qs (Optional) <input name="max_attempt_questions" type="number" min="1" placeholder="e.g. 50 of 100 (blank = all)" /></label>
               <label>Status <select name="status"><option value="LIVE">LIVE</option><option value="SCHEDULED">SCHEDULED</option><option value="DRAFT">DRAFT</option></select></label>
               <label>Batch Assignment <select name="batch_id" id="instExBatchSelect"><option value="">All Students (Open)</option></select></label>
               <label>Assign Invigilator <select name="invigilator_user_id" id="instExInvigSelect"><option value="">Optional</option></select></label>
@@ -822,6 +823,11 @@
                 </label>
               </div>
 
+              <label>
+                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Solve Any N Questions Limit (Optional — e.g. 50 out of 100)</span>
+                <input type="number" id="pubMaxAttemptQuestions" min="1" max="5000" placeholder="Leave blank to solve all questions, or enter e.g. 50" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+              </label>
+
               <div style="background:rgba(2,6,23,0.55);padding:12px;border-radius:10px;border:1px solid var(--line);display:grid;gap:10px;">
                 <div style="font-size:0.78rem;font-weight:700;color:var(--ink);">Exam Mode Selection (Choose before generating link):</div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -888,7 +894,11 @@
                 <h2 style="margin:8px 0 4px;">Candidate Submissions &amp; Scores (<span id="coachingSubmissionsCount">0</span>)</h2>
                 <p class="muted">Live list of students who completed or are taking the exam via coaching link, with their exact scores and submit timestamps.</p>
               </div>
-              <div class="actions compact-actions">
+              <div class="actions compact-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="coachingSubmissionExamFilter" style="padding:8px 12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--line);color:#f8fafc;font-size:0.82rem;">
+                  <option value="latest">✨ Latest Generated Test Only</option>
+                  <option value="all">📚 All Tests Combined</option>
+                </select>
                 <button type="button" class="btn-glow btn-sm" id="btnDownloadCandidateResults" style="padding: 8px 16px;">
                   📥 Download Results (.xlsx)
                 </button>

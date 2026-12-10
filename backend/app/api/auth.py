@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import struct
 import time
@@ -744,16 +745,18 @@ async def coaching_candidate_onboard(
         if student.institute_id is None and resolved_institute_id is not None:
             student.institute_id = resolved_institute_id
 
-    # Prevent duplicate attempts: check if candidate already completed and submitted this examination
+    # Prevent duplicate attempts per exam: check if candidate already completed THIS exam
+    dup_filters = [
+        ExamSession.student_id == student.id,
+        ExamSession.end_time.is_not(None),
+    ]
+    if exam_record is not None:
+        dup_filters.append(ExamSession.exam_id == exam_record.id)
+    else:
+        dup_filters.append(ExamSession.exam_id.is_(None))
+
     completed_session = (
-        await db.execute(
-            select(ExamSession)
-            .where(
-                ExamSession.student_id == student.id,
-                ExamSession.end_time.is_not(None),
-            )
-            .limit(1)
-        )
+        await db.execute(select(ExamSession).where(*dup_filters).limit(1))
     ).scalar_one_or_none()
     if completed_session:
         raise HTTPException(
@@ -761,14 +764,20 @@ async def coaching_candidate_onboard(
             detail="Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain (Exam already completed).",
         )
 
-    # Session reuse: if candidate has an existing active session (not submitted), reuse it
+    # Session reuse: only reuse an unfinished session belonging to THIS exam
+    active_filters = [
+        ExamSession.student_id == student.id,
+        ExamSession.end_time.is_(None),
+    ]
+    if exam_record is not None:
+        active_filters.append(ExamSession.exam_id == exam_record.id)
+    else:
+        active_filters.append(ExamSession.exam_id.is_(None))
+
     active_session = (
         await db.execute(
             select(ExamSession)
-            .where(
-                ExamSession.student_id == student.id,
-                ExamSession.end_time.is_(None),
-            )
+            .where(*active_filters)
             .order_by(ExamSession.start_time.desc())
             .limit(1)
         )
@@ -1154,6 +1163,130 @@ async def setup_mfa(
     await db.commit()
     otpauth_uri = f"otpauth://totp/ExamGuardAI:{user.email}?secret={secret_b32}&issuer=ExamGuardAI"
     return {"secret": secret_b32, "otpauth_uri": otpauth_uri, "mfa_enabled": bool(user.mfa_enabled)}
+
+
+class PublicInstituteRegister(BaseModel):
+    name: str = Field(..., min_length=2, max_length=180)
+    username: str = Field(..., min_length=3, max_length=100)
+    password: str = Field(..., min_length=6, max_length=100)
+    contact_person: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    email: str | None = Field(default=None, max_length=255)
+
+
+@router.post("/register-institute", status_code=status.HTTP_201_CREATED)
+async def register_public_institute(
+    payload: PublicInstituteRegister,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Allows a coaching/college owner to register an institute account (starts with 0 test credits until Super Admin allocates credits)."""
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"register-institute:{client_ip}", 10)
+
+    clean_name = payload.name.strip()
+    clean_username = re.sub(r"\s+", "", payload.username.strip().lower())
+    if len(clean_username) < 3:
+        raise HTTPException(status_code=400, detail="Login username must be at least 3 characters.")
+
+    clean_email = (
+        payload.email.strip().lower()
+        if payload.email and payload.email.strip()
+        else f"{clean_username}@institute.examguard.ai"
+    )
+
+    existing_inst = (
+        await db.execute(
+            select(Institute).where(
+                or_(
+                    func.lower(Institute.name) == clean_name.lower(),
+                    func.lower(Institute.username) == clean_username,
+                    func.lower(Institute.email) == clean_email,
+                )
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing_inst:
+        raise HTTPException(
+            status_code=409,
+            detail="An institute with this name, username, or email is already registered.",
+        )
+
+    prefix = "".join(ch for ch in clean_name.upper() if ch.isalnum())[:8] or "INST"
+    code = f"{prefix}-{secrets.token_hex(2).upper()}"
+    while (
+        await db.execute(select(Institute.id).where(func.lower(Institute.code) == code.lower()))
+    ).scalar_one_or_none():
+        code = f"{prefix}-{secrets.token_hex(3).upper()}"
+
+    pw_hash = hash_secret(payload.password)
+    inst = Institute(
+        name=clean_name,
+        code=code,
+        username=clean_username,
+        password_hash=pw_hash,
+        contact_person=payload.contact_person.strip() if payload.contact_person else None,
+        phone=payload.phone.strip() if payload.phone else None,
+        email=clean_email,
+        test_limit=0,
+        tests_used=0,
+        is_active=True,
+        status="ACTIVE",
+    )
+    db.add(inst)
+    await db.flush()
+    db.add(InstituteSettings(institute_id=inst.id))
+
+    existing_usr = (
+        await db.execute(
+            select(User).where(
+                or_(
+                    func.lower(User.email) == clean_email,
+                    func.lower(User.username) == clean_username,
+                )
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if not existing_usr:
+        existing_usr = User(
+            email=clean_email,
+            username=clean_username,
+            full_name=inst.contact_person or inst.name,
+            phone=inst.phone,
+            password_hash=pw_hash,
+            global_role="USER",
+            is_active=True,
+        )
+        db.add(existing_usr)
+        await db.flush()
+        db.add(
+            InstituteMembership(
+                institute_id=inst.id,
+                user_id=existing_usr.id,
+                role="INSTITUTE_ADMIN",
+                is_active=True,
+            )
+        )
+
+    await record_audit_log(
+        db,
+        action="INSTITUTE_SELF_REGISTERED",
+        resource_type="institute",
+        resource_id=inst.id,
+        actor_identifier=clean_username,
+        actor_role="INSTITUTE_ADMIN",
+        institute_id=inst.id,
+        ip_address=client_ip,
+    )
+    await db.commit()
+    return {
+        "id": inst.id,
+        "name": inst.name,
+        "code": inst.code,
+        "username": inst.username,
+        "test_limit": inst.test_limit,
+        "message": "Institute registered successfully! Sign in under Staff & Admin Portal. Contact Super Admin to activate test credits.",
+    }
 
 
 @router.post("/mfa/toggle")

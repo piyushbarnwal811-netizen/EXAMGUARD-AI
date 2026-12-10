@@ -141,7 +141,7 @@
         max-width: 800px;
         width: 100%;
         margin: 0 auto;
-        padding: 16px 16px 90px;
+        padding: 16px 16px calc(130px + env(safe-area-inset-bottom, 0px));
       }
       /* Question Progress Bar */
       .mcq-nav-strip {
@@ -564,6 +564,8 @@
     <script src="../js/tracking.js"></script>
     <script src="../js/camera.js"></script>
     <script src="../js/mobile_lockdown.js"></script>
+    <script src="../js/screenshot_guard.js"></script>
+    <script src="../js/lockdown.js"></script>
     <script src="../js/invigilator_client.js"></script>
     <script type="module" src="../js/proctor_ai.js"></script>
 
@@ -574,6 +576,7 @@
         const examTitle = query.get("exam") || "Objective Assessment";
         const durationMins = parseInt(query.get("duration") || "60", 10);
         const examId = query.get("exam_id") || "exam_default";
+        let maxAttemptQuestions = parseInt(query.get("max_attempt") || "0", 10) || 0;
         localStorage.setItem("examguard_exam_id", examId);
 
         let studentName = localStorage.getItem("examguard_student_name") || "";
@@ -637,6 +640,9 @@
                 const meta = await metaRes.json();
                 if (meta && meta.proctor_config) {
                   cfg = Object.assign({}, cfg, meta.proctor_config);
+                  if (Number(meta.proctor_config.max_attempt_questions) > 0) {
+                    maxAttemptQuestions = Number(meta.proctor_config.max_attempt_questions);
+                  }
                 }
               }
             } catch (_) {}
@@ -827,6 +833,9 @@
                 if (typeof sData.remaining_seconds === "number") {
                   remainingSeconds = sData.remaining_seconds;
                 }
+                if (Number(sData.max_attempt_questions) > 0) {
+                  maxAttemptQuestions = Number(sData.max_attempt_questions);
+                }
               }
             }
           } catch (e) {
@@ -847,16 +856,25 @@
             }
           } catch (e) {}
 
-          // Start Camera Preview
+          // Start Camera Preview (fallback to generic video constraint + explicit play() for mobile browsers)
           try {
-            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+            let stream;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+            } catch (_) {
+              stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            }
             const video = document.getElementById("cameraPreview");
-            if (video) video.srcObject = stream;
+            if (video && stream) {
+              video.srcObject = stream;
+              await video.play().catch(() => {});
+            }
           } catch (e) {
-            console.warn("Camera optional for student", e);
+            console.warn("Camera permission error:", e);
           }
 
           document.dispatchEvent(new Event("examguard:student-ready"));
+          window.ExamGuardAIProctor?.start?.();
 
           // Start Timer with server-validated remaining seconds
           startTimer();
@@ -995,7 +1013,10 @@
         function renderCurrentQuestion() {
           if (!questions.length) return;
           const q = questions[currentIndex];
-          qIndexLabel.textContent = `Question ${currentIndex + 1} of ${questions.length}`;
+          const answeredCount = Object.keys(selectedAnswers).length;
+          qIndexLabel.textContent = maxAttemptQuestions > 0
+            ? `Question ${currentIndex + 1} of ${questions.length} • Solve ${answeredCount}/${maxAttemptQuestions}`
+            : `Question ${currentIndex + 1} of ${questions.length}`;
           questionStatement.textContent = q.question;
 
           // Options displayed as A, B, C, D while submitting canonical option_ids
@@ -1063,13 +1084,42 @@
           return false;
         }
 
-        // Option Selection Click
+        async function clearSingleAnswer(questionId) {
+          const token = localStorage.getItem("examguard_token");
+          if (!token) return;
+          try {
+            await fetch(`${getApiBase()}/exam/answers/${questionId}`, {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${token}` },
+            });
+          } catch (_) {}
+        }
+
+        // Option Selection Click (supports clearing an already-selected choice + maxAttemptQuestions cap)
         optionsContainer.addEventListener("click", function (e) {
           const card = e.target.closest(".option-choice-card");
           if (!card) return;
           const canonicalLetter = card.dataset.option;
           const q = questions[currentIndex];
           if (!q) return;
+
+          // Clicking the currently selected option unselects / clears it so the student can pick a different question
+          if (selectedAnswers[q.id] === canonicalLetter) {
+            delete selectedAnswers[q.id];
+            delete unsyncedAnswers[q.id];
+            saveLocalAnswers();
+            clearSingleAnswer(q.id);
+            renderCurrentQuestion();
+            return;
+          }
+
+          const alreadyAnswered = Object.prototype.hasOwnProperty.call(selectedAnswers, q.id);
+          const answeredCount = Object.keys(selectedAnswers).length;
+          if (!alreadyAnswered && maxAttemptQuestions > 0 && answeredCount >= maxAttemptQuestions) {
+            alert(`Attempt Limit Reached (${maxAttemptQuestions}/${maxAttemptQuestions}): You can solve at most ${maxAttemptQuestions} out of ${questions.length} questions. Tap an already selected option to clear it before choosing another question.`);
+            return;
+          }
+
           selectedAnswers[q.id] = canonicalLetter;
           saveLocalAnswers();
 
@@ -1178,12 +1228,14 @@
 
         // Submission Dialog
         btnFinish.addEventListener("click", () => {
-          const total = questions.length;
+          const total = maxAttemptQuestions > 0 ? Math.min(questions.length, maxAttemptQuestions) : questions.length;
           const answered = Object.keys(selectedAnswers).length;
           const marked = markedForReview.size;
-          const unanswered = total - answered;
+          const unanswered = Math.max(0, total - answered);
 
-          document.getElementById("summaryTotal").textContent = total;
+          document.getElementById("summaryTotal").textContent = maxAttemptQuestions > 0
+            ? `${total} Required (of ${questions.length})`
+            : total;
           document.getElementById("summaryAnswered").textContent = answered;
           document.getElementById("summaryMarked").textContent = marked;
           document.getElementById("summaryUnanswered").textContent = unanswered;
@@ -1349,6 +1401,9 @@
               } else if (data.remaining_seconds > 0) {
                 // Resume seamlessly from where the student left off
                 remainingSeconds = data.remaining_seconds;
+                if (Number(data.max_attempt_questions) > 0) {
+                  maxAttemptQuestions = Number(data.max_attempt_questions);
+                }
                 startExam(true);
               }
             }
@@ -1359,6 +1414,7 @@
         document.addEventListener("visibilitychange", function () {
           if (document.hidden && activeExamSection.style.display !== "none" && !examFinalized) {
             if (!window.ExamGuardMobileLockdown?.isActive?.()) {
+              window.ExamGuardInvigilatorClient?.setViolation?.("TAB_SWITCH", { trigger: "visibilitychange" });
               window.ExamGuardTracking?.sendEvent?.("TAB_SWITCH", "Candidate switched tabs during MCQ exam.");
             }
           }

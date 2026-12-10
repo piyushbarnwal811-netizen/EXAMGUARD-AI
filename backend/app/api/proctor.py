@@ -41,6 +41,9 @@ class ViolationTypeEnum(str, Enum):
     LOOKING_AWAY = "LOOKING_AWAY"
     PROHIBITED_OBJECT = "PROHIBITED_OBJECT"
     OBJECT_DETECTED = "OBJECT_DETECTED"
+    MOBILE_PHONE_DETECTED = "MOBILE_PHONE_DETECTED"
+    MOBILE_DEVICE_DETECTED = "MOBILE_DEVICE_DETECTED"
+    SECONDARY_PHONE_CHEATING = "SECONDARY_PHONE_CHEATING"
     SPEECH_DETECTED = "SPEECH_DETECTED"
     ACOUSTIC_ACTIVITY = "ACOUSTIC_ACTIVITY"
     TAB_SWITCH = "TAB_SWITCH"
@@ -48,8 +51,12 @@ class ViolationTypeEnum(str, Enum):
     FULLSCREEN_EXIT = "FULLSCREEN_EXIT"
     DUAL_MONITOR_DETECTED = "DUAL_MONITOR_DETECTED"
     CLIPBOARD_VIOLATION = "CLIPBOARD_VIOLATION"
+    COPY_PASTE = "COPY_PASTE"
+    SCREENSHOT_ATTEMPT = "SCREENSHOT_ATTEMPT"
+    BACK_NAVIGATION = "BACK_NAVIGATION"
     UNAUTHORIZED_KEY = "UNAUTHORIZED_KEY"
     DEVTOOLS_OPENED = "DEVTOOLS_OPENED"
+    SECURITY_VIOLATION = "SECURITY_VIOLATION"
 
 
 DEFAULT_PENALTY_WEIGHTS: dict[str, float] = {
@@ -60,15 +67,22 @@ DEFAULT_PENALTY_WEIGHTS: dict[str, float] = {
     "LOOKING_AWAY": 10.0,
     "PROHIBITED_OBJECT": 25.0,
     "OBJECT_DETECTED": 25.0,
+    "MOBILE_PHONE_DETECTED": 25.0,
+    "MOBILE_DEVICE_DETECTED": 20.0,
+    "SECONDARY_PHONE_CHEATING": 25.0,
     "SPEECH_DETECTED": 10.0,
     "ACOUSTIC_ACTIVITY": 10.0,
     "TAB_SWITCH": 10.0,
     "WINDOW_BLUR": 5.0,
     "FULLSCREEN_EXIT": 15.0,
     "CLIPBOARD_VIOLATION": 10.0,
+    "COPY_PASTE": 10.0,
+    "SCREENSHOT_ATTEMPT": 20.0,
+    "BACK_NAVIGATION": 10.0,
     "DUAL_MONITOR_DETECTED": 20.0,
     "UNAUTHORIZED_KEY": 5.0,
     "DEVTOOLS_OPENED": 20.0,
+    "SECURITY_VIOLATION": 15.0,
 }
 
 
@@ -282,6 +296,32 @@ async def ingest_violation_log(
         "metadata": payload.metadata or {},
     }
     await broadcast_event(payload.examId, event_payload)
+
+    # Also update Live Invigilator Cockpit WebSocket hub so trustScore & alerts reflect immediately
+    try:
+        from app.api.invigilator_ws import hub
+
+        sid_str = str(session.id if session else (payload.sessionId or student_id))
+        cand_state = hub.find_candidate("ALL", sid_str) or hub.get_or_create_candidate(
+            exam_id=str(payload.examId or "ALL"),
+            session_id=sid_str,
+            candidate_id=str(student_id),
+            roll_no=str(student.roll_no or "N/A"),
+            name=str(student.name or "Candidate"),
+            institute_id=institute_id,
+        )
+        cand_state.trust_score = float(verified_trust_score)
+        cand_state.latest_violation = payload.violationType
+        cand_state.last_heartbeat = now
+        if payload.snapshot and not cand_state.thumbnail_base64:
+            cand_state.thumbnail_base64 = payload.snapshot
+        await hub.broadcast_to_invigilators(
+            str(payload.examId or "ALL"),
+            {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
+            institute_id=institute_id,
+        )
+    except Exception:
+        pass
 
     return {
         "status": "success",

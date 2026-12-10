@@ -572,8 +572,28 @@ async def create_platform_institute(
 ) -> dict[str, Any]:
     clean_name = payload.name.strip()
     clean_username = payload.username.strip().lower()
+    clean_email = payload.email.strip().lower() if payload.email and payload.email.strip() else f"{clean_username}@institute.examguard.ai"
+
+    dup_inst = (
+        await db.execute(
+            select(Institute).where(
+                (func.lower(Institute.name) == clean_name.lower())
+                | (func.lower(Institute.username) == clean_username)
+            )
+        )
+    ).scalar_one_or_none()
+    if dup_inst:
+        raise HTTPException(
+            status_code=409,
+            detail="An institute with this name or login username already exists.",
+        )
+
     code_prefix = "".join(ch for ch in clean_name.upper() if ch.isalnum())[:6] or "INST"
     clean_code = f"{code_prefix}-{int(datetime.now(timezone.utc).timestamp()) % 10000}-{secrets.token_hex(2).upper()}"
+    while (
+        await db.execute(select(Institute.id).where(func.lower(Institute.code) == clean_code.lower()))
+    ).scalar_one_or_none():
+        clean_code = f"{code_prefix}-{secrets.token_hex(3).upper()}"
 
     plan = await db.get(SubscriptionPlan, payload.plan_id) if payload.plan_id else None
     if not plan:
@@ -587,7 +607,7 @@ async def create_platform_institute(
         password_hash=pw_hash,
         contact_person=payload.contact_person.strip() if payload.contact_person else None,
         phone=payload.phone.strip() if payload.phone else None,
-        email=payload.email.strip().lower() if payload.email else f"{clean_username}@institute.examguard.ai",
+        email=clean_email,
         address=payload.address.strip() if payload.address else None,
         website=payload.website.strip() if payload.website else None,
         max_students=plan.max_students if plan else 500,
@@ -601,15 +621,21 @@ async def create_platform_institute(
         await db.flush()
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="Institute name or username already exists.") from exc
+        raise HTTPException(status_code=409, detail="Institute name, code, or username already exists.") from exc
 
     db.add(InstituteSettings(institute_id=inst.id))
 
-    user_email = inst.email or f"{clean_username}@institute.examguard.ai"
-    existing_usr = (await db.execute(select(User).where(func.lower(User.email) == user_email))).scalar_one_or_none()
+    existing_usr = (
+        await db.execute(
+            select(User).where(
+                (func.lower(User.email) == clean_email)
+                | (func.lower(User.username) == clean_username)
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
     if not existing_usr:
         existing_usr = User(
-            email=user_email,
+            email=clean_email,
             username=clean_username,
             full_name=inst.contact_person or inst.name,
             phone=inst.phone,
@@ -619,14 +645,27 @@ async def create_platform_institute(
         )
         db.add(existing_usr)
         await db.flush()
-    db.add(
-        InstituteMembership(
-            institute_id=inst.id,
-            user_id=existing_usr.id,
-            role="INSTITUTE_ADMIN",
-            is_active=True,
+    else:
+        existing_usr.password_hash = pw_hash
+        existing_usr.is_active = True
+
+    existing_mem = (
+        await db.execute(
+            select(InstituteMembership).where(
+                InstituteMembership.institute_id == inst.id,
+                InstituteMembership.user_id == existing_usr.id,
+            )
         )
-    )
+    ).scalar_one_or_none()
+    if not existing_mem:
+        db.add(
+            InstituteMembership(
+                institute_id=inst.id,
+                user_id=existing_usr.id,
+                role="INSTITUTE_ADMIN",
+                is_active=True,
+            )
+        )
     if plan:
         now_utc = datetime.now(timezone.utc)
         db.add(

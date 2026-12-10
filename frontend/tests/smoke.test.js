@@ -83,7 +83,7 @@ test("camera AI proctor sends suspicious behavior events without frames", () => 
   assert.match(ai, /LOOKING_AWAY/);
   assert.match(ai, /MULTIPLE_FACES/);
   assert.match(ai, /MOBILE_PHONE_DETECTED/);
-  assert.match(ai, /phonePresenceFrames >= 3/);
+  assert.match(ai, /phonePresenceFrames >= 2/);
   assert.match(ai, /ExamGuardTracking\?\.sendEvent/);
 });
 
@@ -259,4 +259,34 @@ test("manual test credit management UIs are wired for super admin and coaching a
   assert.match(adminHtml, /instCreditUsageBannerCard/);
   assert.match(adminExtJs, /\/admin\/usage/);
   assert.match(adminExtJs, /renderCreditUsageWidget/);
+});
+
+test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and institute registration are wired", () => {
+  const screenshotGuard = read("src/js/screenshot_guard.js");
+  const proctorAi = read("src/js/proctor_ai.js");
+  const invigilatorClient = read("src/js/invigilator_client.js");
+  const mobileLockdown = read("src/js/mobile_lockdown.js");
+  const mainJs = read("src/js/main.js");
+  const loginHtml = read("src/pages/login.html");
+  const superAdminJs = read("src/js/super_admin.js");
+  const mcqHtml = read("src/pages/mcq-exam.html");
+  const examHtml = read("src/pages/exam.html");
+  const adminLive = read("src/pages/admin-live.html");
+
+  assert.match(screenshotGuard, /egPrivacyVeil/);
+  assert.match(screenshotGuard, /SCREENSHOT_ATTEMPT/);
+  assert.match(mcqHtml, /screenshot_guard\.js/);
+  assert.match(examHtml, /screenshot_guard\.js/);
+  assert.match(proctorAi, /for \(const delegate of \["GPU", "CPU"\]\)/);
+  assert.match(proctorAi, /Promise\.allSettled/);
+  assert.match(invigilatorClient, /SCREENSHOT_ATTEMPT/);
+  assert.match(invigilatorClient, /sendHeartbeat\(\)/);
+  assert.match(mobileLockdown, /ExamGuardInvigilatorClient/);
+  assert.match(mainJs, /setTimeout\([\s\S]*URL\.revokeObjectURL/);
+  assert.match(loginHtml, /register-institute-form/);
+  assert.match(superAdminJs, /P\.showToast\(err\.message/);
+  assert.match(adminLive, /\/v1\/invigilator\/\$\{encodeURIComponent\(examId\)\}\/matrix/);
+  assert.match(mcqHtml, /maxAttemptQuestions/);
+  assert.match(mcqHtml, /clearSingleAnswer/);
+  assert.match(mainJs, /coachingSubmissionExamFilter/);
 });

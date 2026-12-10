@@ -13,6 +13,7 @@ ALLOWED_TRACKING_EVENTS = {
     "CAMERA_STOPPED",
     "CAMERA_TRACK_ENDED",
     "CAMERA_UNAVAILABLE",
+    "COPY_PASTE",
     "EXAM_END",
     "EXAM_START",
     "FOCUS_LOST",
@@ -34,8 +35,12 @@ ALLOWED_TRACKING_EVENTS = {
     "MOBILE_DEVICE_DETECTED",
     "MOBILE_PHONE_DETECTED",
     "MULTIPLE_FACES",
+    "MULTIPLE_PEOPLE",
     "PAGE_HIDE",
+    "PHONE_DETECTED",
+    "SCREENSHOT_ATTEMPT",
     "SECONDARY_PHONE_CHEATING",
+    "SECURITY_VIOLATION",
     "TAB_SWITCH",
     "VISIBILITY_HIDDEN",
     "VISIBILITY_VISIBLE",
@@ -148,12 +153,14 @@ class PublishCoachingExamRequest(BaseModel):
     duration_minutes: int = Field(default=60, ge=5, le=360)
     instructions: str | None = Field(default=None, max_length=2000)
     total_marks: int | None = Field(default=None)
+    max_attempt_questions: int | None = Field(default=None, ge=1, le=5000)
     strict_safe_browser: bool = Field(default=False)
     block_mobile: bool = Field(default=False)
 
 
 class PublishCoachingExamResponse(BaseModel):
     status: str
+    exam_id: int | None = None
     slug: str
     coaching_name: str
     exam_title: str

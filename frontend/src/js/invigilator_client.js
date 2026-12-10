@@ -100,14 +100,53 @@
         TAB_SWITCH: 10,
         MULTIPLE_FACES: 20,
         FACE_MISSING: 15,
-        LOOKING_AWAY: 5,
+        LOOKING_AWAY: 10,
         MOBILE_PHONE_DETECTED: 25,
+        SCREENSHOT_ATTEMPT: 20,
         VOICE_ACTIVITY: 8,
         FULLSCREEN_EXIT: 15,
         SECONDARY_DISPLAY: 25,
+        COPY_PASTE: 10,
+        BACK_NAVIGATION: 10,
+        WINDOW_BLUR: 5,
+        FOCUS_LOST: 5,
+        BLOCKED_KEY: 5,
       };
       const penalty = penalties[violationType] || 10;
       this.setTrustScore(currentTrustScore - penalty);
+
+      // Push immediately to Live Cockpit via open WebSocket
+      sendHeartbeat();
+
+      // Also sync to /v1/proctor/violation-log so backend trustScore & SSE/WS stay authoritative
+      try {
+        const token = localStorage.getItem("examguard_token") || localStorage.getItem("token") || "";
+        if (token) {
+          const fallbackApi = "https://examguard-ai-317p.onrender.com/api";
+          const apiBase = (window.EXAMGUARD_API_BASE || localStorage.getItem("examguard_api_base") || "").trim().replace(/\/$/, "") ||
+            ((window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") ? "/api" : fallbackApi);
+          fetch(`${apiBase}/v1/proctor/violation-log`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              candidateId: String(candidateId || "CANDIDATE"),
+              examId: String(examId || "ALL"),
+              sessionId: String(sessionId || ""),
+              timestamp: new Date().toISOString(),
+              violationType: String(violationType || "SECURITY_VIOLATION").toUpperCase(),
+              confidence: Number(details?.confidence || 0.95),
+              currentScore: currentTrustScore,
+              snapshot: captureMicroThumbnail(),
+              metadata: details || {},
+            }),
+            keepalive: true,
+          }).catch(() => {});
+        }
+      } catch (_) {}
+
       if (violationType === "MOBILE_PHONE_DETECTED") {
         showMobilePhoneWarningModal(details);
       }

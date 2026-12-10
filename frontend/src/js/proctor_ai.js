@@ -126,7 +126,7 @@ function calibrateNeutral(measurements) {
   if (proctorState.neutral) return true;
 
   proctorState.neutralSamples.push(measurements);
-  if (proctorState.neutralSamples.length < 18) return false;
+  if (proctorState.neutralSamples.length < 8) return false;
 
   const samples = proctorState.neutralSamples;
   proctorState.neutral = {
@@ -143,28 +143,60 @@ function lookingAwayDirection(landmarks) {
   if (!calibrateNeutral(measurements)) return null;
 
   const neutral = proctorState.neutral;
-  const dx = measurements.hasIris
-    ? measurements.gazeX - neutral.gazeX
-    : measurements.yaw - neutral.yaw;
-  const dy = measurements.hasIris
-    ? measurements.gazeY - neutral.gazeY
-    : measurements.pitch - neutral.pitch;
-  const horizontalThreshold = measurements.hasIris ? 0.14 : 0.08;
-  const verticalThreshold = measurements.hasIris ? 0.22 : 0.07;
+  const yawDelta = measurements.yaw - neutral.yaw;
+  const pitchDelta = measurements.pitch - neutral.pitch;
+  const gazeDeltaX = measurements.hasIris ? measurements.gazeX - neutral.gazeX : yawDelta;
+  const gazeDeltaY = measurements.hasIris ? measurements.gazeY - neutral.gazeY : pitchDelta;
 
-  if (Math.abs(dx) > horizontalThreshold) {
+  // Catch BOTH head turn (even if initial calibration was off) AND eye gaze shift
+  const absYawTooWide = Math.abs(measurements.yaw) > 0.14;
+  const headHorizontal = Math.abs(yawDelta) > 0.065 || absYawTooWide;
+  const headVertical = Math.abs(pitchDelta) > 0.065;
+  const eyeHorizontal = measurements.hasIris && Math.abs(gazeDeltaX) > 0.10;
+  const eyeVertical = measurements.hasIris && Math.abs(gazeDeltaY) > 0.15;
+
+  if (headHorizontal || eyeHorizontal) {
+    const refDx = Math.abs(yawDelta) > 0.04 ? yawDelta : (absYawTooWide ? measurements.yaw : gazeDeltaX);
     return {
-      direction: dx > 0 ? "RIGHT" : "LEFT",
-      confidence: Math.min(0.99, Math.abs(dx) / horizontalThreshold / 2),
+      direction: refDx > 0 ? "RIGHT" : "LEFT",
+      confidence: Math.min(0.99, Math.max(Math.abs(yawDelta) / 0.08, Math.abs(gazeDeltaX) / 0.12, 0.72)),
     };
   }
-  if (Math.abs(dy) > verticalThreshold) {
+  if (headVertical || eyeVertical) {
+    const refDy = Math.abs(pitchDelta) > 0.04 ? pitchDelta : gazeDeltaY;
     return {
-      direction: dy > 0 ? "DOWN" : "UP",
-      confidence: Math.min(0.99, Math.abs(dy) / verticalThreshold / 2),
+      direction: refDy > 0 ? "DOWN" : "UP",
+      confidence: Math.min(0.99, Math.max(Math.abs(pitchDelta) / 0.08, Math.abs(gazeDeltaY) / 0.16, 0.72)),
     };
   }
   return null;
+}
+
+function showProctorWarningToast(message) {
+  let toast = document.getElementById("egAiProctorToast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "egAiProctorToast";
+    toast.style.cssText = `
+      position: fixed; top: 68px; left: 50%; transform: translateX(-50%);
+      z-index: 999950; background: rgba(185, 28, 28, 0.94); color: #fff;
+      border: 1px solid rgba(254, 202, 202, 0.6); border-radius: 12px;
+      padding: 10px 18px; font-size: 0.86rem; font-weight: 700;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.45); text-align: center;
+      max-width: 92vw; pointer-events: none; transition: opacity 0.25s ease;
+    `;
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.style.opacity = "1";
+  toast.style.display = "block";
+  clearTimeout(toast._hideTimer);
+  toast._hideTimer = setTimeout(() => {
+    toast.style.opacity = "0";
+    setTimeout(() => {
+      if (toast.style.opacity === "0") toast.style.display = "none";
+    }, 250);
+  }, 3500);
 }
 
 function markViolation(eventType, details = {}) {
@@ -176,13 +208,21 @@ function markViolation(eventType, details = {}) {
     proctorState.violationFrames = 1;
   }
 
-  if (proctorState.violationFrames < 4) return;
+  if (proctorState.violationFrames < 2) return;
 
   const now = Date.now();
   const lastSentAt = proctorState.cooldowns.get(key) || 0;
-  if (now - lastSentAt < 5000) return;
+  if (now - lastSentAt < 4000) return;
 
   proctorState.cooldowns.set(key, now);
+  if (eventType === AI_CHEAT_EVENTS.multipleFaces) {
+    showProctorWarningToast("⚠️ Multiple people detected in camera! Stay alone during exam.");
+  } else if (eventType === AI_CHEAT_EVENTS.lookingAway) {
+    showProctorWarningToast(`⚠️ Looking away (${details.direction || "OFF-SCREEN"}) detected & logged!`);
+  } else if (eventType === AI_CHEAT_EVENTS.faceMissing) {
+    showProctorWarningToast("⚠️ Face not visible in camera! Keep your face centered.");
+  }
+
   window.ExamGuardInvigilatorClient?.setViolation?.(eventType, details);
   window.ExamGuardTracking?.sendEvent?.(
     eventType,
@@ -277,10 +317,12 @@ function reportPhoneDetection(confidence) {
 function checkForMobilePhone(video, now) {
   if (!proctorState.objectDetector) return;
 
-  proctorState.objectDetectionFrames += 1;
-  if (proctorState.objectDetectionFrames % 2 !== 0) return;
-
-  const result = proctorState.objectDetector.detectForVideo(video, now);
+  let result;
+  try {
+    result = proctorState.objectDetector.detectForVideo(video, now);
+  } catch (err) {
+    return;
+  }
   const phoneCategory = (result.detections || [])
     .flatMap((detection) => detection.categories || [])
     .filter((category) =>
@@ -293,7 +335,7 @@ function checkForMobilePhone(video, now) {
   if (phoneCategory) {
     proctorState.phonePresenceFrames += 1;
     proctorState.phoneAbsentFrames = 0;
-    if (proctorState.phonePresenceFrames >= 3 && !proctorState.phoneDetectionActive) {
+    if (proctorState.phonePresenceFrames >= 2 && !proctorState.phoneDetectionActive) {
       proctorState.phoneDetectionActive = true;
       reportPhoneDetection(phoneCategory.score);
     }
@@ -303,7 +345,7 @@ function checkForMobilePhone(video, now) {
   proctorState.phonePresenceFrames = 0;
   if (proctorState.phoneDetectionActive) {
     proctorState.phoneAbsentFrames += 1;
-    if (proctorState.phoneAbsentFrames >= 12) {
+    if (proctorState.phoneAbsentFrames >= 8) {
       proctorState.phoneDetectionActive = false;
       proctorState.phoneAbsentFrames = 0;
     }
@@ -314,20 +356,27 @@ async function loadFaceLandmarker() {
   if (proctorState.faceLandmarker) return proctorState.faceLandmarker;
 
   const vision = await loadVision();
-  proctorState.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath: PROCTOR_MODEL_URL,
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numFaces: 2,
-    minFaceDetectionConfidence: 0.6,
-    minFacePresenceConfidence: 0.6,
-    minTrackingConfidence: 0.6,
-    outputFaceBlendshapes: true,
-    outputFacialTransformationMatrixes: true,
-  });
-  return proctorState.faceLandmarker;
+  for (const delegate of ["GPU", "CPU"]) {
+    try {
+      proctorState.faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: PROCTOR_MODEL_URL,
+          delegate,
+        },
+        runningMode: "VIDEO",
+        numFaces: 4,
+        minFaceDetectionConfidence: 0.4,
+        minFacePresenceConfidence: 0.4,
+        minTrackingConfidence: 0.4,
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
+      });
+      return proctorState.faceLandmarker;
+    } catch (err) {
+      console.warn(`[ExamGuard AI] FaceLandmarker ${delegate} init failed, trying fallback:`, err);
+    }
+  }
+  return null;
 }
 
 async function loadVision() {
@@ -341,50 +390,68 @@ async function loadObjectDetector() {
   if (proctorState.objectDetector) return proctorState.objectDetector;
 
   const vision = await loadVision();
-  proctorState.objectDetector = await ObjectDetector.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath: PHONE_DETECTOR_MODEL_URL,
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    scoreThreshold: 0.45,
-    maxResults: 5,
-  });
-  return proctorState.objectDetector;
+  for (const delegate of ["GPU", "CPU"]) {
+    try {
+      proctorState.objectDetector = await ObjectDetector.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: PHONE_DETECTOR_MODEL_URL,
+          delegate,
+        },
+        runningMode: "VIDEO",
+        scoreThreshold: 0.28,
+        maxResults: 8,
+      });
+      return proctorState.objectDetector;
+    } catch (err) {
+      console.warn(`[ExamGuard AI] ObjectDetector ${delegate} init failed, trying fallback:`, err);
+    }
+  }
+  return null;
+}
+
+function findActiveCameraVideo() {
+  return document.querySelector("#cameraPreview") || document.querySelector("[data-webcam]");
 }
 
 function proctorLoop() {
   if (!proctorState.running) return;
 
-  const video = document.querySelector("#cameraPreview");
+  const video = findActiveCameraVideo();
   const landmarker = proctorState.faceLandmarker;
   const now = performance.now();
-  const minFrameGapMs = 1000 / 12;
+  const minFrameGapMs = 1000 / 8;
 
   if (
     video?.readyState >= 2 &&
-    landmarker &&
+    video.videoWidth > 0 &&
     now - proctorState.lastFrameAt >= minFrameGapMs
   ) {
     proctorState.lastFrameAt = now;
     checkForMobilePhone(video, now);
-    const result = landmarker.detectForVideo(video, now);
-    const faces = result.faceLandmarks || [];
+    if (landmarker) {
+      let result;
+      try {
+        result = landmarker.detectForVideo(video, now);
+      } catch (_) {
+        result = null;
+      }
+      const faces = result?.faceLandmarks || [];
 
-    if (!faces.length) {
-      markViolation(AI_CHEAT_EVENTS.faceMissing, { confidence: 0.95 });
-    } else if (faces.length > 1) {
-      markViolation(AI_CHEAT_EVENTS.multipleFaces, {
-        face_count: faces.length,
-        confidence: 0.95,
-      });
-    } else {
-      const away = lookingAwayDirection(faces[0]);
-      if (away) {
-        markViolation(AI_CHEAT_EVENTS.lookingAway, away);
+      if (!faces.length) {
+        markViolation(AI_CHEAT_EVENTS.faceMissing, { confidence: 0.95 });
+      } else if (faces.length > 1) {
+        markViolation(AI_CHEAT_EVENTS.multipleFaces, {
+          face_count: faces.length,
+          confidence: 0.95,
+        });
       } else {
-        proctorState.violationKey = "";
-        proctorState.violationFrames = 0;
+        const away = lookingAwayDirection(faces[0]);
+        if (away) {
+          markViolation(AI_CHEAT_EVENTS.lookingAway, away);
+        } else {
+          proctorState.violationKey = "";
+          proctorState.violationFrames = 0;
+        }
       }
     }
   }
@@ -392,31 +459,50 @@ function proctorLoop() {
   requestAnimationFrame(proctorLoop);
 }
 
+let aiStartPromise = null;
 async function startAiProctoring() {
   if (proctorState.running || window.ExamGuardTracking?.shouldBlockMobileExam?.()) {
     return;
   }
+  if (aiStartPromise) return aiStartPromise;
 
-  const video = document.querySelector("#cameraPreview");
+  const video = findActiveCameraVideo();
   if (!video) return;
 
-  await loadFaceLandmarker();
-  try {
-    await loadObjectDetector();
-  } catch (error) {
-    console.error(
-      "[ExamGuard AI] Mobile phone detector could not start; face monitoring will continue.",
-      error
-    );
-  }
-  proctorState.running = true;
-  proctorLoop();
+  aiStartPromise = (async () => {
+    try {
+      await Promise.allSettled([loadFaceLandmarker(), loadObjectDetector()]);
+      if (!proctorState.faceLandmarker && !proctorState.objectDetector) {
+        console.warn("[ExamGuard AI] Both vision models failed to initialize.");
+        return;
+      }
+      proctorState.running = true;
+      proctorLoop();
+    } finally {
+      aiStartPromise = null;
+    }
+  })();
+  return aiStartPromise;
 }
 
 document.addEventListener("examguard:precheck-complete", startAiProctoring);
 document.addEventListener("examguard:student-ready", () => {
-  window.setTimeout(startAiProctoring, 1500);
+  window.setTimeout(startAiProctoring, 500);
 });
+document.addEventListener("play", (e) => {
+  if (e.target && (e.target.id === "cameraPreview" || e.target.hasAttribute?.("data-webcam"))) {
+    startAiProctoring();
+  }
+}, true);
+// Periodic watch in case webcam starts after page load
+window.setInterval(() => {
+  if (!proctorState.running) {
+    const v = findActiveCameraVideo();
+    if (v && v.readyState >= 2 && v.videoWidth > 0) {
+      startAiProctoring();
+    }
+  }
+}, 2500);
 
 window.ExamGuardAIProctor = {
   start: startAiProctoring,

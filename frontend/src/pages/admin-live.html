@@ -996,23 +996,47 @@
                     candidates.unshift(cand);
                   }
 
-                  // Check for Mobile Phone Cheating Event (with 20s cooldown per candidate on periodic heartbeats)
-                  if (cand.latestViolation === "MOBILE_PHONE_DETECTED") {
+                  // Check for high-severity AI/Security alerts (with 15s cooldown per candidate)
+                  if (["MOBILE_PHONE_DETECTED", "MULTIPLE_FACES", "SCREENSHOT_ATTEMPT"].includes(cand.latestViolation)) {
                     const lastAlertAt = emergencyAlertCooldowns.get(cand.sessionId) || 0;
-                    if (Date.now() - lastAlertAt > 20000) {
+                    if (Date.now() - lastAlertAt > 15000) {
                       emergencyAlertCooldowns.set(cand.sessionId, Date.now());
-                      triggerEmergencyAlert(cand, "Webcam AI detected a secondary mobile phone in candidate's exam area!");
+                      const alertMsg = cand.latestViolation === "MULTIPLE_FACES"
+                        ? "Multiple people detected in candidate's webcam!"
+                        : cand.latestViolation === "SCREENSHOT_ATTEMPT"
+                          ? "Candidate attempted a screenshot or copy!"
+                          : "Webcam AI detected a secondary mobile phone in candidate's exam area!";
+                      triggerEmergencyAlert(cand, alertMsg);
                     }
                   }
 
                   scheduleRenderMatrix();
                 } else if (data.type === "CANDIDATE_VIOLATION_ALERT") {
-                  emergencyAlertCooldowns.set(data.sessionId, Date.now());
+                  const sid = String(data.sessionId || "");
+                  const idx = candidates.findIndex(c => String(c.sessionId) === sid);
+                  if (idx >= 0) {
+                    if (typeof data.trustScore === "number") {
+                      candidates[idx].trustScore = data.trustScore;
+                    }
+                    candidates[idx].latestViolation = data.violation || candidates[idx].latestViolation;
+                  } else if (sid) {
+                    candidates.unshift({
+                      sessionId: sid,
+                      name: data.name || "Candidate",
+                      rollNo: data.rollNo || "N/A",
+                      trustScore: typeof data.trustScore === "number" ? data.trustScore : 75,
+                      latestViolation: data.violation || "SECURITY_VIOLATION",
+                      isFrozen: false,
+                      isTerminated: false,
+                    });
+                  }
+                  scheduleRenderMatrix();
+                  emergencyAlertCooldowns.set(sid, Date.now());
                   triggerEmergencyAlert({
-                    sessionId: data.sessionId,
+                    sessionId: sid,
                     name: data.name,
                     rollNo: data.rollNo,
-                  }, data.message || "Secondary mobile phone detected!");
+                  }, data.message || "Critical integrity violation detected!");
                 } else if (data.type === "CANDIDATE_FREEZE_UPDATED") {
                   const cand = candidates.find(c => c.sessionId === data.sessionId);
                   if (cand) {
@@ -1048,6 +1072,28 @@
 
         renderMatrix();
         connectWs();
+
+        // Backup REST snapshot poll every 6s so trustScore drops even if a WebSocket frame was missed
+        setInterval(async () => {
+          try {
+            const adminToken = localStorage.getItem("examguard_admin_token") || localStorage.getItem("examguard_token") || "";
+            if (!adminToken) return;
+            const res = await fetch(`${resolveApiBase()}/v1/invigilator/${encodeURIComponent(examId)}/matrix`, {
+              headers: { Authorization: `Bearer ${adminToken}` }
+            });
+            if (!res.ok) return;
+            const payload = await res.json();
+            if (Array.isArray(payload.candidates)) {
+              const map = new Map(candidates.map(c => [String(c.sessionId), c]));
+              payload.candidates.forEach(c => {
+                const prev = map.get(String(c.sessionId));
+                map.set(String(c.sessionId), prev ? Object.assign(prev, c) : c);
+              });
+              candidates = Array.from(map.values());
+              scheduleRenderMatrix();
+            }
+          } catch (_) {}
+        }, 6000);
       })();
     </script>
   </body>

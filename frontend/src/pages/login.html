@@ -76,6 +76,7 @@
       <div class="portal-toggle">
         <button type="button" class="tab-btn active" data-tab="student">🎓 Student Portal</button>
         <button type="button" class="tab-btn" data-tab="admin">⚙️ Staff &amp; Admin Portal</button>
+        <button type="button" class="tab-btn" data-tab="register">🏫 Register Institute</button>
       </div>
 
       <!-- Student Form -->
@@ -134,10 +135,47 @@
         </div>
       </form>
 
-        <p class="status" data-status style="margin-top: 20px;">Waiting for credentials verification.</p>
-      </section>
-      <div id="publicRatingsShowcase" style="width: min(760px, 100%); margin: 18px auto 0;"></div>
-    </main>
+      <!-- Register New Institute Form -->
+      <form id="register-institute-form" class="form-wrapper">
+        <h1>Register Coaching / College</h1>
+        <p class="muted" style="margin-bottom: 16px;">
+          Create a new coaching or college portal account. After registering, sign in via <strong>Staff &amp; Admin Portal</strong> and request test credits from Super Admin.
+        </p>
+        <label>
+          Institute / Coaching Name
+          <input name="name" type="text" minlength="2" required placeholder="e.g. Target Topper Classes" />
+        </label>
+        <label>
+          Login Username (ID)
+          <input name="username" type="text" minlength="3" required placeholder="e.g. targettopper" autocomplete="username" />
+        </label>
+        <label>
+          Password (min 6 characters)
+          <input name="password" type="password" minlength="6" required placeholder="••••••••" autocomplete="new-password" />
+        </label>
+        <label>
+          Contact Person
+          <input name="contact_person" type="text" placeholder="Director / Principal Name" />
+        </label>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <label>
+            Mobile / WhatsApp
+            <input name="phone" type="tel" placeholder="9876543210" />
+          </label>
+          <label>
+            Email (Optional)
+            <input name="email" type="email" placeholder="owner@institute.com" />
+          </label>
+        </div>
+        <button type="submit" class="btn-glow" id="btnRegisterInstSubmit" style="width: 100%; margin-top: 10px; padding: 13px;">
+          🏫 Create Institute Account
+        </button>
+      </form>
+
+      <p class="status" data-status style="margin-top: 20px;">Waiting for credentials verification.</p>
+    </section>
+    <div id="publicRatingsShowcase" style="width: min(760px, 100%); margin: 18px auto 0;"></div>
+  </main>
 
   <!-- Forgot Password Modal -->
   <div class="portal-modal-backdrop" id="forgotPasswordModal">
@@ -235,6 +273,47 @@
           st.textContent = "Password reset successful. You may sign in now.";
         } catch (err) {
           st.textContent = err.message;
+        }
+      });
+      document.getElementById("register-institute-form")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const f = e.currentTarget;
+        const btn = document.getElementById("btnRegisterInstSubmit");
+        const statusEl = document.querySelector("[data-status]");
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Creating Account...";
+        }
+        try {
+          const res = await window.ExamGuardPortal.apiFetch("/auth/register-institute", {
+            method: "POST",
+            body: JSON.stringify({
+              name: f.name.value.trim(),
+              username: f.username.value.trim(),
+              password: f.password.value,
+              contact_person: f.contact_person.value.trim() || null,
+              phone: f.phone.value.trim() || null,
+              email: f.email.value.trim() || null,
+            }),
+          });
+          if (statusEl) {
+            statusEl.className = "status success";
+            statusEl.textContent = res.message || "Institute registered! Sign in now.";
+          }
+          const adminUserInp = document.querySelector('#admin-form input[name="username"]');
+          if (adminUserInp) adminUserInp.value = res.username || f.username.value.trim();
+          f.reset();
+          document.querySelector('.tab-btn[data-tab="admin"]')?.click();
+        } catch (err) {
+          if (statusEl) {
+            statusEl.className = "status warning";
+            statusEl.textContent = err.message || "Failed to register institute.";
+          }
+        } finally {
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "🏫 Create Institute Account";
+          }
         }
       });
     })();

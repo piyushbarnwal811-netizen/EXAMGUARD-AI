@@ -50,6 +50,14 @@ def shuffle_with_seed(items: list[Any], seed_number: int) -> list[Any]:
     return shuffled
 
 
+def _read_attr(item: Any, key: str, default: Any = "") -> Any:
+    if isinstance(item, dict):
+        val = item.get(key, default)
+    else:
+        val = getattr(item, key, default)
+    return default if val is None else val
+
+
 def generate_student_paper(raw_questions: list[Any], student_seed: int | str) -> list[dict[str, Any]]:
     """
     Generates a deterministically shuffled exam paper for a specific student.
@@ -65,14 +73,16 @@ def generate_student_paper(raw_questions: list[Any], student_seed: int | str) ->
 
     safe_paper = []
     for idx, q in enumerate(shuffled_questions):
-        q_id = getattr(q, "id", None) or q.get("id")
-        q_text = getattr(q, "question_text", None) or getattr(q, "question", None) or q.get("question_text") or q.get("question")
-        
-        # Raw options
-        opt_a = getattr(q, "option_a", None) or q.get("option_a", "")
-        opt_b = getattr(q, "option_b", None) or q.get("option_b", "")
-        opt_c = getattr(q, "option_c", None) or q.get("option_c", "")
-        opt_d = getattr(q, "option_d", None) or q.get("option_d", "")
+        q_id = _read_attr(q, "id", None)
+        q_text = _read_attr(q, "question_text", None)
+        if not q_text:
+            q_text = _read_attr(q, "question", "")
+
+        # Raw options (never raise AttributeError on empty-string ORM values)
+        opt_a = str(_read_attr(q, "option_a", ""))
+        opt_b = str(_read_attr(q, "option_b", ""))
+        opt_c = str(_read_attr(q, "option_c", ""))
+        opt_d = str(_read_attr(q, "option_d", ""))
 
         raw_options = [
             {"id": "A", "text": opt_a},

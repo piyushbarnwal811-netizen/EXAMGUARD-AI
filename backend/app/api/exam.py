@@ -95,6 +95,78 @@ async def _latest_session(
     return result.scalar_one_or_none()
 
 
+async def resolve_questions_for_scope(
+    db: AsyncSession,
+    institute_id: int | None,
+    exam_id: int | None = None,
+) -> list[Question]:
+    """
+    Resolves the exact active Question list for an exam/institute without ever
+    bleeding unscoped/global questions (`institute_id IS NULL`) into a coaching
+    institute's private question bank (fixes 100 uploaded -> 144 result count bug).
+    """
+    if exam_id is not None:
+        res = await db.execute(
+            select(Question)
+            .where(Question.exam_id == int(exam_id))
+            .order_by(Question.id)
+        )
+        questions = res.scalars().all()
+        if questions:
+            return questions
+
+    if institute_id is not None:
+        res = await db.execute(
+            select(Question)
+            .where(Question.institute_id == int(institute_id))
+            .order_by(Question.id)
+        )
+        questions = res.scalars().all()
+        if questions:
+            return questions
+
+    res = await db.execute(
+        select(Question)
+        .where(Question.institute_id.is_(None))
+        .order_by(Question.id)
+    )
+    questions = res.scalars().all()
+    if questions:
+        return questions
+
+    if institute_id is None and exam_id is None:
+        return (await db.execute(select(Question).order_by(Question.id))).scalars().all()
+    return []
+
+
+def _extract_max_attempt_questions(exam_obj: Exam | None) -> int | None:
+    if not exam_obj or not exam_obj.proctor_config_json:
+        return None
+    try:
+        cfg = json.loads(exam_obj.proctor_config_json)
+        val = cfg.get("max_attempt_questions")
+        if val is not None and int(val) > 0:
+            return int(val)
+    except Exception:
+        pass
+    return None
+
+
+def effective_paper_target(paper_questions: list[Question], max_attempt: int | None) -> tuple[int, float]:
+    """
+    Returns (target_question_count, target_max_marks).
+    If teacher configured max_attempt (e.g. solve 50 out of 100 questions),
+    target_question_count = min(len, 50) and target_max_marks scales accordingly.
+    """
+    total_cnt = len(paper_questions)
+    if not total_cnt:
+        return 0, 0.0
+    if max_attempt and max_attempt > 0 and max_attempt < total_cnt:
+        avg_mark = sum(float(q.marks) for q in paper_questions) / total_cnt
+        return max_attempt, round(avg_mark * max_attempt, 2)
+    return total_cnt, round(sum(float(q.marks) for q in paper_questions), 2)
+
+
 @router.get("/questions", response_model=list[QuestionOut])
 async def get_questions(
     request: Request,
@@ -112,31 +184,9 @@ async def get_questions(
             except ValueError:
                 pass
 
-    questions = []
-    if exam_id:
-        res = await db.execute(
-            select(Question).where(Question.exam_id == int(exam_id)).order_by(Question.id)
-        )
-        questions = res.scalars().all()
-
-    if not questions and inst_id is not None:
-        res = await db.execute(
-            select(Question)
-            .where(Question.institute_id == int(inst_id))
-            .order_by(Question.id)
-        )
-        questions = res.scalars().all()
-
-    if not questions:
-        res = await db.execute(
-            select(Question)
-            .where(Question.institute_id.is_(None))
-            .order_by(Question.id)
-        )
-        questions = res.scalars().all()
-        if not questions:
-            res = await db.execute(select(Question).order_by(Question.id))
-            questions = res.scalars().all()
+    questions = await resolve_questions_for_scope(db, inst_id, int(exam_id) if exam_id else None)
+    if not questions and inst_id is None and not exam_id:
+        questions = (await db.execute(select(Question).order_by(Question.id))).scalars().all()
 
     student_id = int(subject.get("student_id", 1))
 
@@ -185,6 +235,9 @@ async def get_exam_session_status(
         session.end_time = now
         await db.commit()
 
+    exam_obj = await db.get(Exam, int(session.exam_id)) if session.exam_id else None
+    max_attempt_questions = _extract_max_attempt_questions(exam_obj)
+
     return {
         "session_id": session.id,
         "student_id": student_id,
@@ -197,6 +250,7 @@ async def get_exam_session_status(
         "remaining_seconds": 0 if is_submitted else remaining_seconds,
         "is_submitted": is_submitted,
         "submitted_at": session.end_time.isoformat() if session.end_time else None,
+        "max_attempt_questions": max_attempt_questions,
     }
 
 
@@ -288,6 +342,23 @@ async def submit_answer(
             response.exam_id = session.exam_id
         await db.commit()
     else:
+        exam_obj = await db.get(Exam, int(session.exam_id)) if session.exam_id else None
+        max_attempt = _extract_max_attempt_questions(exam_obj)
+        if max_attempt and max_attempt > 0:
+            answered_cnt = (
+                await db.execute(
+                    select(func.count(Response.id)).where(
+                        Response.student_id == student_id,
+                        or_(Response.session_id == session.id, Response.session_id.is_(None)),
+                    )
+                )
+            ).scalar_one()
+            if int(answered_cnt or 0) >= max_attempt:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Attempt limit reached: you may only solve {max_attempt} questions in this exam. Clear another answer first to answer this question.",
+                )
+
         db.add(
             Response(
                 institute_id=session.institute_id or get_subject_institute_id(subject),
@@ -322,6 +393,30 @@ async def submit_answer(
         submitted_at=submitted_at,
         saved=True,
     )
+
+
+@router.delete("/answers/{question_id}")
+async def clear_answer(
+    question_id: int,
+    db: AsyncSession = Depends(get_db),
+    subject: dict[str, object] = Depends(require_student),
+) -> dict[str, Any]:
+    """Allows a candidate to unselect/clear a single question response before submission."""
+    student_id = int(subject["student_id"])
+    session = await _latest_session(db, student_id, subject)
+    if session is None or session.student_id != student_id:
+        raise HTTPException(status_code=403, detail="Active exam session not found.")
+    if session.end_time is not None:
+        raise HTTPException(status_code=403, detail="Exam has already been submitted.")
+
+    await db.execute(
+        delete(Response).where(
+            Response.student_id == student_id,
+            Response.question_id == question_id,
+        )
+    )
+    await db.commit()
+    return {"cleared": True, "question_id": question_id}
 
 
 @router.post("/timestamp")
@@ -577,19 +672,26 @@ def _parse_sheet_to_questions(content: bytes, filename: str) -> tuple[list[dict]
     if missing:
         return [], [f"Missing required columns: {', '.join(missing)}. Please download and use the provided template."]
 
+def _clean_cell_str(value: Any) -> str:
+    if pd.isna(value):
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
     parsed: list[dict] = []
     for idx, row in df.iterrows():
         row_num = idx + 2
-        q_val = row[header_map["question"]]
-        q_text = str(q_val).strip() if pd.notna(q_val) else ""
+        q_text = _clean_cell_str(row[header_map["question"]])
         if not q_text:
             continue
 
-        opt_a = str(row[header_map["option_a"]]).strip() if pd.notna(row[header_map["option_a"]]) else ""
-        opt_b = str(row[header_map["option_b"]]).strip() if pd.notna(row[header_map["option_b"]]) else ""
-        opt_c = str(row[header_map["option_c"]]).strip() if pd.notna(row[header_map["option_c"]]) else ""
-        opt_d = str(row[header_map["option_d"]]).strip() if pd.notna(row[header_map["option_d"]]) else ""
-        raw_ans = str(row[header_map["correct_option"]]).strip() if pd.notna(row[header_map["correct_option"]]) else ""
+        opt_a = _clean_cell_str(row[header_map["option_a"]])
+        opt_b = _clean_cell_str(row[header_map["option_b"]])
+        opt_c = _clean_cell_str(row[header_map["option_c"]])
+        opt_d = _clean_cell_str(row[header_map["option_d"]])
+        raw_ans = _clean_cell_str(row[header_map["correct_option"]])
 
         if not (opt_a and opt_b and opt_c and opt_d):
             errors.append(f"Row {row_num}: Options A, B, C, and D are all required.")
@@ -968,6 +1070,7 @@ async def publish_coaching_exam(
         "gaze_tracking": True,
         "strict_safe_browser": bool(payload.strict_safe_browser),
         "block_mobile": bool(payload.block_mobile),
+        "max_attempt_questions": payload.max_attempt_questions,
     }
 
     persisted_exam = Exam(
@@ -1021,6 +1124,8 @@ async def publish_coaching_exam(
             q_dict["strict_seb"] = "1"
         if payload.block_mobile:
             q_dict["block_mobile"] = "1"
+    if payload.max_attempt_questions:
+        q_dict["max_attempt"] = str(payload.max_attempt_questions)
 
     query_params = urllib.parse.urlencode(q_dict)
     shareable_url = f"{base_url}/src/pages/mcq-exam.html?{query_params}"
@@ -1054,6 +1159,7 @@ async def publish_coaching_exam(
 
     return PublishCoachingExamResponse(
         status="published",
+        exam_id=persisted_exam.id,
         slug=slug,
         coaching_name=effective_coaching,
         exam_title=payload.exam_title.strip(),
@@ -1092,12 +1198,70 @@ async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_
     return data
 
 
+async def _resolve_target_coaching_exam_id(
+    db: AsyncSession,
+    tenant_id: int | None,
+    exam_id: int | None,
+    latest_only: bool,
+) -> int | None:
+    if exam_id is not None:
+        return int(exam_id)
+    if not latest_only:
+        return None
+    ex_stmt = select(Exam.id).order_by(Exam.id.desc()).limit(1)
+    if tenant_id is not None:
+        ex_stmt = ex_stmt.where(Exam.institute_id == tenant_id)
+    return (await db.execute(ex_stmt)).scalar_one_or_none()
+
+
+@router.get("/admin/coaching-exams")
+async def list_coaching_exams_for_filter(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, object] = Depends(require_teacher),
+) -> list[dict[str, Any]]:
+    """Lists generated exams for this institute (newest first) with joined candidate counts."""
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Exam).order_by(Exam.id.desc()).limit(50)
+    if tenant_id is not None:
+        stmt = stmt.where(Exam.institute_id == tenant_id)
+    exams = (await db.execute(stmt)).scalars().all()
+    if not exams:
+        return []
+
+    ex_ids = [e.id for e in exams]
+    cnt_rows = (
+        await db.execute(
+            select(ExamSession.exam_id, func.count(ExamSession.id))
+            .where(ExamSession.exam_id.in_(ex_ids))
+            .group_by(ExamSession.exam_id)
+        )
+    ).all()
+    cnt_map = {eid: int(cnt) for eid, cnt in cnt_rows if eid is not None}
+
+    return [
+        {
+            "id": e.id,
+            "slug": e.slug,
+            "title": e.title,
+            "coaching_name": e.coaching_name,
+            "duration_minutes": e.duration_minutes,
+            "candidate_count": cnt_map.get(e.id, 0),
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+        }
+        for e in exams
+    ]
+
+
 async def _build_coaching_submission_rows(
     db: AsyncSession,
     tenant_id: int | None = None,
     my_institute_name: str | None = None,
+    exam_id: int | None = None,
+    latest_only: bool = False,
 ) -> list[dict]:
-    """Builds candidate submission summaries using batched, tenant-scoped queries."""
+    """Builds candidate submission summaries strictly scoped to the chosen exam/session."""
+    target_exam_id = await _resolve_target_coaching_exam_id(db, tenant_id, exam_id, latest_only)
+
     student_stmt = select(Student).order_by(Student.id.desc())
     if tenant_id is not None:
         student_stmt = student_stmt.where(
@@ -1107,28 +1271,21 @@ async def _build_coaching_submission_rows(
     if not students:
         return []
 
-    student_ids = [s.id for s in students]
+    student_by_id = {s.id: s for s in students}
+    student_ids = list(student_by_id.keys())
 
-    q_stmt = select(Question)
-    if tenant_id is not None:
-        q_stmt = q_stmt.where(
-            or_(Question.institute_id == tenant_id, Question.institute_id.is_(None))
-        )
-    questions = (await db.execute(q_stmt)).scalars().all()
-    q_map = {q.id: q.correct_option for q in questions}
-    total_questions = len(questions)
+    sess_stmt = (
+        select(ExamSession)
+        .where(ExamSession.student_id.in_(student_ids))
+        .order_by(ExamSession.start_time.desc(), ExamSession.id.desc())
+    )
+    if target_exam_id is not None:
+        sess_stmt = sess_stmt.where(ExamSession.exam_id == target_exam_id)
+    sessions = (await db.execute(sess_stmt)).scalars().all()
 
-    sessions = (
-        await db.execute(
-            select(ExamSession)
-            .where(ExamSession.student_id.in_(student_ids))
-            .order_by(ExamSession.student_id, ExamSession.start_time.desc(), ExamSession.id.desc())
-        )
-    ).scalars().all()
-    latest_session_by_student: dict[int, ExamSession] = {}
-    for sess in sessions:
-        if sess.student_id not in latest_session_by_student:
-            latest_session_by_student[sess.student_id] = sess
+    inst_questions_cache: dict[tuple[int | None, int | None], list[Question]] = {}
+    default_scope_questions = await resolve_questions_for_scope(db, tenant_id, target_exam_id)
+    inst_questions_cache[(tenant_id, target_exam_id)] = default_scope_questions
 
     all_responses = (
         await db.execute(select(Response).where(Response.student_id.in_(student_ids)))
@@ -1139,22 +1296,58 @@ async def _build_coaching_submission_rows(
 
     phone_rows = (
         await db.execute(
-            select(ExamLog.student_id, func.count(ExamLog.id))
+            select(ExamLog.student_id, ExamLog.session_id, func.count(ExamLog.id))
             .where(
                 ExamLog.student_id.in_(student_ids),
                 ExamLog.event_type.in_(
                     ["MOBILE_PHONE_DETECTED", "MOBILE_DEVICE_DETECTED", "SECONDARY_PHONE_CHEATING"]
                 ),
             )
-            .group_by(ExamLog.student_id)
+            .group_by(ExamLog.student_id, ExamLog.session_id)
         )
     ).all()
-    phone_count_by_student = {sid: int(cnt) for sid, cnt in phone_rows}
+    phone_count_by_session: dict[int, int] = {}
+    phone_count_by_student: dict[int, int] = {}
+    for sid, sess_id, cnt in phone_rows:
+        phone_count_by_student[sid] = phone_count_by_student.get(sid, 0) + int(cnt)
+        if sess_id is not None:
+            phone_count_by_session[sess_id] = phone_count_by_session.get(sess_id, 0) + int(cnt)
+
+    exam_max_attempt_cache: dict[int, int | None] = {}
+    exam_title_cache: dict[int, str] = {}
+    session_exam_ids = list({sess.exam_id for sess in sessions if sess and sess.exam_id})
+    if target_exam_id and target_exam_id not in session_exam_ids:
+        session_exam_ids.append(target_exam_id)
+    if session_exam_ids:
+        ex_rows = (
+            await db.execute(select(Exam).where(Exam.id.in_(session_exam_ids)))
+        ).scalars().all()
+        for ex in ex_rows:
+            exam_max_attempt_cache[ex.id] = _extract_max_attempt_questions(ex)
+            exam_title_cache[ex.id] = ex.title
 
     rows: list[dict] = []
     my_inst_lower = my_institute_name.strip().lower() if my_institute_name else None
-    for s in students:
-        session = latest_session_by_student.get(s.id)
+
+    # When filtering by an exam (or latest generated exam), iterate ONLY sessions that joined THAT exam
+    if target_exam_id is not None or sessions:
+        pairs_to_render: list[tuple[Student, ExamSession | None]] = []
+        seen_students_with_sessions: set[int] = set()
+        for sess in sessions:
+            stu = student_by_id.get(sess.student_id)
+            if not stu:
+                continue
+            seen_students_with_sessions.add(stu.id)
+            pairs_to_render.append((stu, sess))
+
+        if target_exam_id is None:
+            for s in students:
+                if s.id not in seen_students_with_sessions:
+                    pairs_to_render.append((s, None))
+    else:
+        pairs_to_render = [(s, None) for s in students]
+
+    for s, session in pairs_to_render:
         record_inst_id = (session.institute_id if session else None) or s.institute_id
         coaching_label = (session.location if session and session.location else "").strip()
 
@@ -1171,15 +1364,38 @@ async def _build_coaching_submission_rows(
             else:
                 continue
 
-        responses = responses_by_student.get(s.id, [])
-        answered = len(responses)
-        correct = sum(1 for r in responses if q_map.get(r.question_id) == r.selected_option)
-        phone_count = phone_count_by_student.get(s.id, 0)
+        sess_exam_id = session.exam_id if session else target_exam_id
+        scope_key = (record_inst_id if record_inst_id is not None else tenant_id, sess_exam_id)
+        if scope_key not in inst_questions_cache:
+            inst_questions_cache[scope_key] = await resolve_questions_for_scope(db, scope_key[0], scope_key[1])
+        scoped_questions = inst_questions_cache[scope_key]
+        q_map = {q.id: q.correct_option for q in scoped_questions}
+        max_attempt = exam_max_attempt_cache.get(sess_exam_id) if sess_exam_id else None
+        total_questions, _ = effective_paper_target(scoped_questions, max_attempt)
+
+        raw_responses = responses_by_student.get(s.id, [])
+        if session is not None:
+            session_responses = [
+                r for r in raw_responses
+                if (r.session_id == session.id or (target_exam_id is None and r.session_id is None))
+                and (not q_map or r.question_id in q_map)
+            ]
+        else:
+            session_responses = [r for r in raw_responses if not q_map or r.question_id in q_map]
+        answered = len(session_responses)
+        correct = sum(1 for r in session_responses if q_map.get(r.question_id) == r.selected_option)
+        phone_count = (
+            phone_count_by_session.get(session.id, 0)
+            if session is not None and session.id in phone_count_by_session
+            else (0 if target_exam_id is not None else phone_count_by_student.get(s.id, 0))
+        )
         is_completed = (session is not None and session.end_time is not None) or answered > 0
 
         rows.append({
             "student": s,
             "session": session,
+            "exam_id": sess_exam_id,
+            "exam_title": exam_title_cache.get(sess_exam_id) if sess_exam_id else None,
             "total_questions": total_questions,
             "answered_count": answered,
             "correct_count": correct,
@@ -1192,13 +1408,21 @@ async def _build_coaching_submission_rows(
 
 @router.get("/admin/coaching-submissions")
 async def list_coaching_submissions(
+    exam_id: int | None = Query(default=None),
+    latest_only: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_teacher),
 ):
-    """Lists candidate submissions for objective/coaching assessments with strict tenant isolation."""
+    """Lists candidate submissions for objective/coaching assessments with strict tenant and exam isolation."""
     tenant_id = require_tenant_institute_id(admin)
     my_institute = str(admin.get("institute_name") or "").strip() or None
-    rows = await _build_coaching_submission_rows(db, tenant_id=tenant_id, my_institute_name=my_institute)
+    rows = await _build_coaching_submission_rows(
+        db,
+        tenant_id=tenant_id,
+        my_institute_name=my_institute,
+        exam_id=exam_id,
+        latest_only=latest_only,
+    )
     records = []
 
     for row in rows:
@@ -1215,6 +1439,9 @@ async def list_coaching_submissions(
 
         records.append({
             "student_id": s.id,
+            "session_id": session.id if session else None,
+            "exam_id": row.get("exam_id"),
+            "exam_title": row.get("exam_title") or coaching_label,
             "name": s.name,
             "roll_no": s.roll_no or "N/A",
             "email": s.email,
@@ -1234,13 +1461,21 @@ async def list_coaching_submissions(
 
 @router.get("/admin/export-coaching-results")
 async def export_coaching_results(
+    exam_id: int | None = Query(default=None),
+    latest_only: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_teacher),
 ):
-    """Exports tenant-scoped candidate results as an in-memory Excel report."""
+    """Exports tenant-scoped (and optional exam-scoped) candidate results as an in-memory Excel report."""
     tenant_id = require_tenant_institute_id(admin)
     my_institute = str(admin.get("institute_name") or "").strip() or None
-    rows = await _build_coaching_submission_rows(db, tenant_id=tenant_id, my_institute_name=my_institute)
+    rows = await _build_coaching_submission_rows(
+        db,
+        tenant_id=tenant_id,
+        my_institute_name=my_institute,
+        exam_id=exam_id,
+        latest_only=latest_only,
+    )
     records = []
 
     for row in rows:
@@ -1266,6 +1501,7 @@ async def export_coaching_results(
             "Roll Number": s.roll_no or "N/A",
             "Student Name": s.name,
             "Email / Contact": s.email,
+            "Exam Title": row.get("exam_title") or coaching_label,
             "Coaching / Batch": coaching_label,
             "Total Questions": row["total_questions"],
             "Questions Answered": row["answered_count"],
@@ -1277,7 +1513,22 @@ async def export_coaching_results(
             "Exam Submission Time": submitted_at,
         })
 
-    df = pd.DataFrame(records)
+    columns = [
+        "Roll Number",
+        "Student Name",
+        "Email / Contact",
+        "Exam Title",
+        "Coaching / Batch",
+        "Total Questions",
+        "Questions Answered",
+        "Correct Answers (Score)",
+        "Score Percentage (%)",
+        "Exam Status",
+        "Secondary Mobile Phone Detected",
+        "Exam Start Time",
+        "Exam Submission Time",
+    ]
+    df = pd.DataFrame(records, columns=columns)
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="Candidate Results")
@@ -1385,19 +1636,39 @@ async def get_student_portal_summary(
     ]
 
     sessions = [s for s in all_sessions if s.end_time is not None]
-    q_stmt = select(Question)
-    if inst_id is not None:
-        q_stmt = q_stmt.where(or_(Question.institute_id == int(inst_id), Question.institute_id.is_(None)))
-    questions = (await db.execute(q_stmt)).scalars().all()
-    q_map = {q.id: q.correct_option for q in questions}
-    total_q = len(questions)
-
+    default_questions = await resolve_questions_for_scope(db, inst_id, None)
     responses = (
         await db.execute(select(Response).where(Response.student_id == student_id))
     ).scalars().all()
-    answered = len(responses)
-    correct = sum(1 for r in responses if q_map.get(r.question_id) == r.selected_option)
-    pct = round((correct / total_q) * 100, 1) if total_q else None
+    completed_summary = []
+    for s in sessions:
+        sess_questions = (
+            await resolve_questions_for_scope(db, s.institute_id or inst_id, s.exam_id)
+            if s.exam_id
+            else default_questions
+        )
+        ex_obj = await db.get(Exam, int(s.exam_id)) if s.exam_id else None
+        max_att = _extract_max_attempt_questions(ex_obj)
+        q_map = {q.id: q.correct_option for q in sess_questions}
+        total_q, _ = effective_paper_target(sess_questions, max_att)
+        sess_resps = [
+            r for r in responses
+            if (r.session_id is None or r.session_id == s.id) and (not q_map or r.question_id in q_map)
+        ]
+        answered = len(sess_resps)
+        correct = sum(1 for r in sess_resps if q_map.get(r.question_id) == r.selected_option)
+        pct = round((correct / total_q) * 100, 1) if total_q else None
+        completed_summary.append({
+            "session_id": s.id,
+            "exam_id": s.exam_id,
+            "location": s.location,
+            "status": s.status,
+            "answered_count": answered,
+            "correct_count": correct,
+            "total_questions": total_q,
+            "score_percentage": pct,
+            "submitted_at": s.end_time.isoformat() if s.end_time else None,
+        })
 
     return {
         "student": {
@@ -1416,19 +1687,7 @@ async def get_student_portal_summary(
         "exams_available": exams_available,
         "exams_ongoing": exams_ongoing,
         "exams_completed": exams_completed,
-        "completed_sessions": [
-            {
-                "session_id": s.id,
-                "exam_id": s.exam_id,
-                "location": s.location,
-                "status": s.status,
-                "answered_count": answered,
-                "total_questions": total_q,
-                "score_percentage": pct,
-                "submitted_at": s.end_time.isoformat() if s.end_time else None,
-            }
-            for s in sessions
-        ],
+        "completed_sessions": completed_summary,
     }
 
 
@@ -1588,11 +1847,19 @@ async def get_student_results(
             )
             continue
 
+        paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
+        max_att = _extract_max_attempt_questions(ex)
+        paper_ids = {q.id for q in paper_questions}
+        sess_resps = [
+            (r, q) for r, q in resp_rows
+            if (r.session_id == sess.id or r.session_id is None) and (not paper_ids or q.id in paper_ids)
+        ]
         earned = sum(
             (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
-            for r, q in resp_rows
+            for r, q in sess_resps
         )
-        max_m = sum(q.marks for _, q in resp_rows)
+        target_q_cnt, target_max_m = effective_paper_target(paper_questions, max_att)
+        max_m = target_max_m if target_max_m > 0 else sum(float(q.marks) for _, q in sess_resps)
         pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
         out.append(
             {
@@ -1601,6 +1868,8 @@ async def get_student_results(
                 "exam_title": ex.title if ex else (sess.location or "Examination"),
                 "results_published": True,
                 "status": sess.status,
+                "answered_count": len(sess_resps),
+                "total_questions": target_q_cnt if target_q_cnt > 0 else len(sess_resps),
                 "score": round(float(earned), 2),
                 "max_marks": round(float(max_m), 2),
                 "percentage": pct,

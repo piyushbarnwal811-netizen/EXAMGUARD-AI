@@ -143,18 +143,33 @@ async def get_linked_child_progress(
     for sess, ex in sessions:
         if ex and not ex.results_published:
             continue
+        from app.api.exam import _extract_max_attempt_questions, effective_paper_target, resolve_questions_for_scope
+
+        paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
+        max_att = _extract_max_attempt_questions(ex)
         res_rows = (
             await db.execute(
                 select(Response, Question)
                 .join(Question, Question.id == Response.question_id)
-                .where(Response.student_id == student_id)
+                .where(
+                    Response.student_id == student_id,
+                    (Response.session_id == sess.id) | (Response.session_id.is_(None)),
+                )
             )
         ).all()
+        paper_ids = {q.id for q in paper_questions}
+        if paper_ids:
+            res_rows = [(r, q) for r, q in res_rows if q.id in paper_ids or r.session_id == sess.id]
         score = sum(
             (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
             for r, q in res_rows
         )
-        max_marks = sum(q.marks for _, q in res_rows)
+        _, target_max_m = effective_paper_target(paper_questions, max_att)
+        max_marks = (
+            target_max_m
+            if target_max_m > 0
+            else sum(float(q.marks) for _, q in res_rows)
+        )
         published_results.append(
             {
                 "session_id": sess.id,

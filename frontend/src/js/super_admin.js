@@ -460,23 +460,38 @@
     document.getElementById("saInstituteForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
-      await P.apiFetch("/super-admin/institutes", {
-        method: "POST",
-        body: JSON.stringify({
-          name: f.name.value,
-          username: f.username.value,
-          password: f.password.value,
-          contact_person: f.contact_person.value || null,
-          email: f.email.value || null,
-          phone: f.phone.value || null,
-          address: f.address.value || null,
-          website: f.website.value || null,
-        }),
-      });
-      document.getElementById("saInstituteModal").classList.remove("open");
-      P.showToast("Coaching institute created.", "success");
-      loadInstitutes();
-      loadOverview();
+      const submitBtn = f.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Creating...";
+      }
+      try {
+        await P.apiFetch("/super-admin/institutes", {
+          method: "POST",
+          body: JSON.stringify({
+            name: f.name.value.trim(),
+            username: f.username.value.trim(),
+            password: f.password.value,
+            contact_person: f.contact_person.value.trim() || null,
+            email: f.email.value.trim() || null,
+            phone: f.phone.value.trim() || null,
+            address: f.address.value.trim() || null,
+            website: f.website.value.trim() || null,
+          }),
+        });
+        document.getElementById("saInstituteModal").classList.remove("open");
+        f.reset();
+        P.showToast("Coaching institute registered successfully.", "success");
+        loadInstitutes();
+        loadOverview();
+      } catch (err) {
+        P.showToast(err.message || "Failed to register institute.", "error");
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Save Institute";
+        }
+      }
     });
 
     document.getElementById("saAssignSubForm").addEventListener("submit", async (e) => {

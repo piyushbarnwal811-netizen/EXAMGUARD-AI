@@ -86,7 +86,7 @@ async def log_event(
     request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
-) -> dict[str, str | int | None]:
+) -> dict[str, str | int | float | None]:
     client_ip = get_client_ip(request)
     student_id = int(subject["student_id"])
     timestamp = datetime.now(timezone.utc)
@@ -113,25 +113,84 @@ async def log_event(
         if payload.network_isp:
             session.network_isp = payload.network_isp
 
+    tracking_penalties = {
+        "MOBILE_PHONE_DETECTED": 25.0,
+        "MOBILE_DEVICE_DETECTED": 20.0,
+        "SECONDARY_PHONE_CHEATING": 25.0,
+        "PHONE_DETECTED": 25.0,
+        "MULTIPLE_FACES": 20.0,
+        "MULTIPLE_PEOPLE": 20.0,
+        "SCREENSHOT_ATTEMPT": 20.0,
+        "FACE_MISSING": 15.0,
+        "FULLSCREEN_EXIT": 15.0,
+        "TAB_SWITCH": 10.0,
+        "LOOKING_AWAY": 10.0,
+        "COPY_PASTE": 10.0,
+        "BACK_NAVIGATION": 10.0,
+        "WINDOW_BLUR": 5.0,
+        "FOCUS_LOST": 5.0,
+        "BLOCKED_KEY": 5.0,
+        "SECURITY_VIOLATION": 15.0,
+    }
+    penalty = tracking_penalties.get(payload.event_type, 0.0)
+    if session and penalty > 0.0:
+        current_score = float(session.trust_score if session.trust_score is not None else 100.0)
+        session.trust_score = max(0.0, round(current_score - penalty, 2))
+
     await db.commit()
 
-    if payload.event_type in {"MOBILE_PHONE_DETECTED", "MOBILE_DEVICE_DETECTED", "SECONDARY_PHONE_CHEATING"}:
+    if penalty > 0.0:
         try:
-            import asyncio
             from app.api.invigilator_ws import hub
-            roll_no = str(subject.get("roll_no", "Candidate"))
+
+            inst_id = session.institute_id if session else subject.get("institute_id")
+            sid_str = str(session.id if session else student_id)
+            roll_no = str(subject.get("roll_no") or "Candidate")
             cand_name = str(subject.get("candidate_name") or subject.get("name") or roll_no)
-            for exam_id in list(hub.invigilator_sockets.keys()):
-                asyncio.create_task(hub.broadcast_to_invigilators(exam_id, {
-                    "type": "CANDIDATE_VIOLATION_ALERT",
-                    "violation": "MOBILE_PHONE_DETECTED",
-                    "studentId": student_id,
-                    "sessionId": str(session.id if session else student_id),
-                    "rollNo": roll_no,
-                    "name": cand_name,
-                    "message": f"Candidate {cand_name} ({roll_no}) detected using a secondary mobile phone!",
-                    "timestamp": timestamp.isoformat(),
-                }))
+            cand_state = hub.find_candidate("ALL", sid_str) or hub.get_or_create_candidate(
+                exam_id=str(session.exam_id or "ALL") if session else "ALL",
+                session_id=sid_str,
+                candidate_id=str(student_id),
+                roll_no=roll_no,
+                name=cand_name,
+                institute_id=int(inst_id) if inst_id is not None else None,
+            )
+            if session:
+                cand_state.trust_score = min(float(cand_state.trust_score), float(session.trust_score))
+            else:
+                cand_state.trust_score = max(0.0, round(cand_state.trust_score - penalty, 2))
+            cand_state.latest_violation = payload.event_type
+            cand_state.last_heartbeat = timestamp
+
+            exam_bucket = str(session.exam_id) if session and session.exam_id else "ALL"
+            await hub.broadcast_to_invigilators(
+                exam_bucket,
+                {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
+                institute_id=int(inst_id) if inst_id is not None else None,
+            )
+
+            if payload.event_type in {
+                "MOBILE_PHONE_DETECTED",
+                "MOBILE_DEVICE_DETECTED",
+                "SECONDARY_PHONE_CHEATING",
+                "MULTIPLE_FACES",
+                "SCREENSHOT_ATTEMPT",
+            }:
+                await hub.broadcast_to_invigilators(
+                    exam_bucket,
+                    {
+                        "type": "CANDIDATE_VIOLATION_ALERT",
+                        "violation": payload.event_type,
+                        "studentId": student_id,
+                        "sessionId": sid_str,
+                        "rollNo": roll_no,
+                        "name": cand_name,
+                        "trustScore": cand_state.trust_score,
+                        "message": f"Candidate {cand_name} ({roll_no}) triggered {payload.event_type.replace('_', ' ').title()}!",
+                        "timestamp": timestamp.isoformat(),
+                    },
+                    institute_id=int(inst_id) if inst_id is not None else None,
+                )
         except Exception:
             pass
 
@@ -140,6 +199,7 @@ async def log_event(
         "event_type": payload.event_type,
         "ip": client_ip,
         "session_id": session.id if session else None,
+        "trust_score": float(session.trust_score) if session and session.trust_score is not None else None,
         "timestamp": timestamp.isoformat(),
     }
 

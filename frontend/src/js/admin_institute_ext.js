@@ -383,6 +383,7 @@
           passing_marks: Number(f.passing_marks.value || 0),
           negative_marking: Number(f.negative_marking.value || 0),
           max_attempts: Number(f.max_attempts.value || 1),
+          max_attempt_questions: f.max_attempt_questions?.value ? Number(f.max_attempt_questions.value) : null,
           status: f.status.value,
           batch_id: f.batch_id.value ? Number(f.batch_id.value) : null,
           batch_ids: f.batch_id.value ? [Number(f.batch_id.value)] : [],

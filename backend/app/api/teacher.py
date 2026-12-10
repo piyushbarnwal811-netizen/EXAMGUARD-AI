@@ -545,20 +545,36 @@ async def list_teacher_submissions(
         )
     ).all()
 
+    from app.api.exam import _extract_max_attempt_questions, effective_paper_target, resolve_questions_for_scope
+
     out = []
     for sess, stu in sess_rows:
+        paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
+        ex_obj = await db.get(Exam, int(sess.exam_id)) if sess.exam_id else None
+        max_att = _extract_max_attempt_questions(ex_obj)
+        paper_ids = {q.id for q in paper_questions}
         res_rows = (
             await db.execute(
                 select(Response, Question)
                 .join(Question, Question.id == Response.question_id)
-                .where(Response.student_id == stu.id)
+                .where(
+                    Response.student_id == stu.id,
+                    (Response.session_id == sess.id) | (Response.session_id.is_(None)),
+                )
             )
         ).all()
+        if paper_ids:
+            res_rows = [(r, q) for r, q in res_rows if q.id in paper_ids or r.session_id == sess.id]
         score = sum(
             (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
             for r, q in res_rows
         )
-        max_marks = sum(q.marks for _, q in res_rows)
+        _, target_max_m = effective_paper_target(paper_questions, max_att)
+        max_marks = (
+            target_max_m
+            if target_max_m > 0
+            else sum(float(q.marks) for _, q in res_rows)
+        )
         out.append(
             {
                 "session_id": sess.id,

@@ -1,0 +1,492 @@
+import io
+from datetime import datetime, timezone
+
+import openpyxl
+
+from app.core.security import create_access_token
+from app.db.models import Exam, ExamSession, Institute, Question, Response, Student
+from app.db.session import AsyncSessionLocal
+from app.services.question_shuffler import generate_student_paper
+
+
+def _super_admin_headers(client) -> dict[str, str]:
+    res = client.post(
+        "/api/auth/admin-login",
+        json={"username": "piyushbarnwal811@gmail.com", "password": "piyush@123"},
+    )
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}
+
+
+def test_question_shuffler_handles_empty_orm_options():
+    class DummyQuestion:
+        id = 1
+        question_text = "Sample?"
+        option_a = "Alpha"
+        option_b = "Beta"
+        option_c = "0"
+        option_d = ""
+
+    paper = generate_student_paper([DummyQuestion()], student_seed=42)
+    assert len(paper) == 1
+    assert len(paper[0]["options"]) == 4
+    assert "0" in paper[0]["options"]
+    assert "" in paper[0]["options"]
+
+
+def test_100_questions_scoping_60_solved_score_and_excel_export(client):
+    import asyncio
+
+    sa_hdr = _super_admin_headers(client)
+
+    # Create a dedicated institute with test credits
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={
+            "name": "Target Topper Regression",
+            "username": "ttreg100",
+            "password": "Password123",
+        },
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+
+    # Give institute 50 credits so student can start
+    cred_res = client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    assert cred_res.status_code == 200, cred_res.text
+
+    inst_login = client.post(
+        "/api/auth/admin-login",
+        json={"username": "ttreg100", "password": "Password123"},
+    )
+    assert inst_login.status_code == 200, inst_login.text
+    inst_hdr = {"Authorization": f"Bearer {inst_login.json()['access_token']}"}
+
+    # Export when 0 submissions must still return a valid workbook
+    empty_xlsx = client.get("/api/exam/admin/export-coaching-results", headers=inst_hdr)
+    assert empty_xlsx.status_code == 200
+    wb_empty = openpyxl.load_workbook(io.BytesIO(empty_xlsx.content))
+    assert "Candidate Results" in wb_empty.sheetnames
+
+    async def seed_questions_and_submission():
+        async with AsyncSessionLocal() as db:
+            # Seed 44 global (unscoped) questions + 100 institute-scoped questions
+            for idx in range(44):
+                db.add(
+                    Question(
+                        institute_id=None,
+                        question_text=f"Global Q{idx + 1}",
+                        option_a="GA",
+                        option_b="GB",
+                        option_c="GC",
+                        option_d="GD",
+                        correct_option="A",
+                    )
+                )
+            inst_q_ids = []
+            for idx in range(100):
+                q = Question(
+                    institute_id=inst_id,
+                    question_text=f"Private Q{idx + 1}",
+                    option_a="PA",
+                    option_b="PB",
+                    option_c="PC",
+                    option_d="PD",
+                    correct_option="B",
+                )
+                db.add(q)
+                await db.flush()
+                inst_q_ids.append(q.id)
+
+            stu = Student(
+                institute_id=inst_id,
+                roll_no="TT-REG-01",
+                name="Amit Sharma",
+                email="amit.reg@example.com",
+            )
+            db.add(stu)
+            await db.flush()
+
+            sess = ExamSession(
+                institute_id=inst_id,
+                student_id=stu.id,
+                ip_address="127.0.0.1",
+                location="Target Topper Regression",
+                start_time=datetime.now(timezone.utc),
+                end_time=datetime.now(timezone.utc),
+                status="COMPLETED",
+                trust_score=100.0,
+            )
+            db.add(sess)
+            await db.flush()
+
+            # Student solves only 60 out of 100 (all 60 correct)
+            for qid in inst_q_ids[:60]:
+                db.add(
+                    Response(
+                        institute_id=inst_id,
+                        session_id=sess.id,
+                        student_id=stu.id,
+                        question_id=qid,
+                        selected_option="B",
+                    )
+                )
+            await db.commit()
+            return stu.id, sess.id
+
+    stu_id, sess_id = asyncio.run(seed_questions_and_submission())
+
+    # Student fetches questions: must get 100 private questions, never 144
+    stu_token = create_access_token(
+        {
+            "sub": "TT-REG-01",
+            "role": "student",
+            "student_id": stu_id,
+            "session_id": sess_id,
+            "institute_id": inst_id,
+            "roll_no": "TT-REG-01",
+            "candidate_name": "Amit Sharma",
+        }
+    )
+    q_res = client.get(
+        "/api/exam/questions",
+        headers={"Authorization": f"Bearer {stu_token}"},
+    )
+    assert q_res.status_code == 200
+    qs = q_res.json()
+    assert len(qs) == 100
+    assert all(len(item["options"]) == 4 for item in qs)
+
+    # Coaching submissions: must report total_questions=100 (NOT 144), answered=60, score_percentage=60.0 (NOT 100.0)
+    subs_res = client.get("/api/exam/admin/coaching-submissions", headers=inst_hdr)
+    assert subs_res.status_code == 200, subs_res.text
+    rows = subs_res.json()
+    assert len(rows) == 1
+    assert rows[0]["total_questions"] == 100
+    assert rows[0]["answered_count"] == 60
+    assert rows[0]["correct_count"] == 60
+    assert rows[0]["score_percentage"] == 60.0
+
+    # Excel export downloads valid XLSX with accurate row values
+    xlsx_res = client.get("/api/exam/admin/export-coaching-results", headers=inst_hdr)
+    assert xlsx_res.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_res.content))
+    ws = wb["Candidate Results"]
+    headers = [cell.value for cell in ws[1]]
+    first_row = [cell.value for cell in ws[2]]
+    row_dict = dict(zip(headers, first_row))
+    assert row_dict["Total Questions"] == 100
+    assert row_dict["Questions Answered"] == 60
+    assert row_dict["Correct Answers (Score)"] == 60
+    assert row_dict["Score Percentage (%)"] == 60.0
+
+    admin_xlsx = client.get("/api/admin/export", headers=inst_hdr)
+    assert admin_xlsx.status_code == 200
+    wb_admin = openpyxl.load_workbook(io.BytesIO(admin_xlsx.content))
+    assert len(wb_admin.sheetnames) >= 1
+
+
+def test_institute_registrations_and_live_cockpit_trust_score_drops(client):
+    import asyncio
+
+    # 1. Public self-registration creates institute with 0 credits and allows immediate admin login
+    pub = client.post(
+        "/api/auth/register-institute",
+        json={
+            "name": "Bright Future Academy",
+            "username": "brightfuture",
+            "password": "Password123",
+            "contact_person": "Rakesh Verma",
+        },
+    )
+    assert pub.status_code == 201, pub.text
+    assert pub.json()["test_limit"] == 0
+
+    login_pub = client.post(
+        "/api/auth/admin-login",
+        json={"username": "brightfuture", "password": "Password123"},
+    )
+    assert login_pub.status_code == 200, login_pub.text
+    inst_id = login_pub.json()["institute_id"]
+    inst_hdr = {"Authorization": f"Bearer {login_pub.json()['access_token']}"}
+
+    # 2. Super Admin creation with special chars / similar slug must not collide
+    sa_hdr = _super_admin_headers(client)
+    a1 = client.post(
+        "/api/admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Bright!!", "username": "bright_bang1", "password": "Password123"},
+    )
+    a2 = client.post(
+        "/api/admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Bright??", "username": "bright_bang2", "password": "Password123"},
+    )
+    assert a1.status_code == 201, a1.text
+    assert a2.status_code == 201, a2.text
+    assert a1.json()["code"] != a2.json()["code"]
+
+    # 3. Live violations (phone, looking away, multiple faces, screenshot) drop DB & cockpit trustScore below 100
+    async def seed_live_student():
+        async with AsyncSessionLocal() as db:
+            stu = Student(
+                institute_id=inst_id,
+                roll_no="LIVE-01",
+                name="Priya Singh",
+                email="priya.live@example.com",
+            )
+            db.add(stu)
+            await db.flush()
+            sess = ExamSession(
+                institute_id=inst_id,
+                student_id=stu.id,
+                ip_address="127.0.0.1",
+                start_time=datetime.now(timezone.utc),
+                status="IN_PROGRESS",
+                trust_score=100.0,
+            )
+            db.add(sess)
+            await db.commit()
+            return stu.id, sess.id
+
+    stu_id, sess_id = asyncio.run(seed_live_student())
+    stu_token = create_access_token(
+        {
+            "sub": "LIVE-01",
+            "role": "student",
+            "student_id": stu_id,
+            "session_id": sess_id,
+            "institute_id": inst_id,
+            "roll_no": "LIVE-01",
+            "candidate_name": "Priya Singh",
+        }
+    )
+    stu_hdr = {"Authorization": f"Bearer {stu_token}"}
+
+    for evt in ("LOOKING_AWAY", "MULTIPLE_FACES", "MOBILE_PHONE_DETECTED", "SCREENSHOT_ATTEMPT"):
+        tr = client.post(
+            "/api/tracking/events",
+            headers=stu_hdr,
+            json={"event_type": evt, "message": f"Detected {evt}"},
+        )
+        assert tr.status_code == 200, f"{evt}: {tr.text}"
+        assert tr.json()["trust_score"] < 100.0
+
+        vr = client.post(
+            "/api/v1/proctor/violation-log",
+            headers=stu_hdr,
+            json={
+                "candidateId": "LIVE-01",
+                "examId": "ALL",
+                "sessionId": str(sess_id),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "violationType": evt,
+                "confidence": 0.95,
+            },
+        )
+        assert vr.status_code in (200, 201), f"proctor {evt}: {vr.text}"
+        assert vr.json()["verifiedTrustScore"] < 100.0
+
+    matrix_res = client.get("/api/v1/invigilator/ALL/matrix", headers=inst_hdr)
+    assert matrix_res.status_code == 200
+    candidates = matrix_res.json()["candidates"]
+    matching = [c for c in candidates if str(c["sessionId"]) == str(sess_id)]
+    assert len(matching) == 1
+    assert matching[0]["trustScore"] < 100.0
+    assert matching[0]["latestViolation"] == "SCREENSHOT_ATTEMPT"
+
+
+def test_max_attempt_questions_50_of_100_enforcement_and_scoring(client):
+    import asyncio
+
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Choice Limit Academy", "username": "choicelimit1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    inst_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "choicelimit1", "password": "Password123"},
+    ).json()["access_token"]
+    inst_hdr = {"Authorization": f"Bearer {inst_tok}"}
+
+    pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=inst_hdr,
+        json={
+            "coaching_name": "Choice Limit Academy",
+            "exam_title": "Any 50 Out Of 100",
+            "duration_minutes": 60,
+            "max_attempt_questions": 50,
+        },
+    )
+    assert pub.status_code == 200, pub.text
+    assert "max_attempt=50" in pub.json()["shareable_url"]
+
+    async def seed_bank_and_student():
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import select
+            ex = (await db.execute(select(Exam).where(Exam.slug == pub.json()["slug"]))).scalar_one()
+            q_ids = []
+            for idx in range(100):
+                q = Question(
+                    institute_id=inst_id,
+                    exam_id=ex.id,
+                    question_text=f"Choice Q{idx + 1}",
+                    option_a="A1",
+                    option_b="B1",
+                    option_c="C1",
+                    option_d="D1",
+                    correct_option="A",
+                )
+                db.add(q)
+                await db.flush()
+                q_ids.append(q.id)
+            stu = Student(
+                institute_id=inst_id,
+                roll_no="CHOICE-01",
+                name="Neha Gupta",
+                email="neha.choice@example.com",
+            )
+            db.add(stu)
+            await db.flush()
+            sess = ExamSession(
+                institute_id=inst_id,
+                exam_id=ex.id,
+                student_id=stu.id,
+                ip_address="127.0.0.1",
+                location="Choice Limit Academy",
+                start_time=datetime.now(timezone.utc),
+                status="IN_PROGRESS",
+                trust_score=100.0,
+            )
+            db.add(sess)
+            await db.commit()
+            return ex.id, stu.id, sess.id, q_ids
+
+    ex_id, stu_id, sess_id, q_ids = asyncio.run(seed_bank_and_student())
+    stu_tok = create_access_token(
+        {
+            "sub": "CHOICE-01",
+            "role": "student",
+            "student_id": stu_id,
+            "session_id": sess_id,
+            "exam_id": ex_id,
+            "institute_id": inst_id,
+            "roll_no": "CHOICE-01",
+            "candidate_name": "Neha Gupta",
+            "duration_minutes": 60,
+        }
+    )
+    stu_hdr = {"Authorization": f"Bearer {stu_tok}"}
+
+    # Session status exposes max_attempt_questions = 50 while 100 questions are served
+    st_res = client.get("/api/exam/session-status", headers=stu_hdr)
+    assert st_res.status_code == 200
+    assert st_res.json()["max_attempt_questions"] == 50
+    assert len(client.get("/api/exam/questions", headers=stu_hdr).json()) == 100
+
+    # Student answers 50 questions (all correct)
+    for qid in q_ids[:50]:
+        ans = client.post("/api/exam/answers", headers=stu_hdr, json={"question_id": qid, "selected_option": "A"})
+        assert ans.status_code == 200, ans.text
+
+    # 51st distinct question must be rejected
+    ans51 = client.post("/api/exam/answers", headers=stu_hdr, json={"question_id": q_ids[50], "selected_option": "A"})
+    assert ans51.status_code == 400
+    assert "50" in ans51.json()["detail"]
+
+    # Clearing one answer allows answering a different question instead
+    clr = client.delete(f"/api/exam/answers/{q_ids[0]}", headers=stu_hdr)
+    assert clr.status_code == 200
+    ans_swap = client.post("/api/exam/answers", headers=stu_hdr, json={"question_id": q_ids[50], "selected_option": "A"})
+    assert ans_swap.status_code == 200
+
+    # Result analysis scores out of 50 (50/50 = 100.0%, NOT 50/100 = 50.0%)
+    subs = client.get("/api/exam/admin/coaching-submissions", headers=inst_hdr).json()
+    assert len(subs) == 1
+    assert subs[0]["total_questions"] == 50
+    assert subs[0]["answered_count"] == 50
+    assert subs[0]["correct_count"] == 50
+    assert subs[0]["score_percentage"] == 100.0
+
+
+def test_latest_exam_excel_export_excludes_previous_test_students(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Separate Exam Scope Institute", "username": "sepscope1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    inst_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "sepscope1", "password": "Password123"},
+    ).json()["access_token"]
+    inst_hdr = {"Authorization": f"Bearer {inst_tok}"}
+
+    # Publish Test 1 and onboard Student OLD1
+    pub1 = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=inst_hdr,
+        json={"coaching_name": "Separate Exam Scope Institute", "exam_title": "Yesterday Test 1", "duration_minutes": 45},
+    ).json()
+    onb1 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Old Student", "roll_no": "SEP-OLD-1", "coaching_name": "Separate Exam Scope Institute", "exam_id": pub1["slug"]},
+    )
+    assert onb1.status_code == 200, onb1.text
+
+    # Publish Test 2 (newly generated today) and onboard NEW2 (plus re-onboard SEP-OLD-1 into Test 2 cleanly!)
+    pub2 = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=inst_hdr,
+        json={"coaching_name": "Separate Exam Scope Institute", "exam_title": "Today Test 2", "duration_minutes": 45},
+    ).json()
+
+    # Before anyone joins Test 2, latest_only=true returns 0 candidates (NOT Old Student from Test 1!)
+    empty_latest = client.get("/api/exam/admin/coaching-submissions?latest_only=true", headers=inst_hdr)
+    assert empty_latest.status_code == 200
+    assert empty_latest.json() == []
+
+    onb2 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "New Student", "roll_no": "SEP-NEW-2", "coaching_name": "Separate Exam Scope Institute", "exam_id": pub2["slug"]},
+    )
+    assert onb2.status_code == 200, onb2.text
+
+    # Latest exam submissions & Excel must contain ONLY SEP-NEW-2
+    subs_latest = client.get("/api/exam/admin/coaching-submissions?latest_only=true", headers=inst_hdr).json()
+    assert len(subs_latest) == 1
+    assert subs_latest[0]["roll_no"] == "SEP-NEW-2"
+
+    xlsx_latest = client.get(
+        f"/api/exam/admin/export-coaching-results?exam_id={pub2['exam_id']}",
+        headers=inst_hdr,
+    )
+    assert xlsx_latest.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_latest.content))
+    ws = wb["Candidate Results"]
+    exported_rolls = [ws.cell(row=r, column=1).value for r in range(2, ws.max_row + 1)]
+    assert exported_rolls == ["SEP-NEW-2"]
+
+

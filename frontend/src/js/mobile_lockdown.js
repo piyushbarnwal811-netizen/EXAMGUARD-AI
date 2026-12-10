@@ -120,6 +120,11 @@
 
   // Helper: Trigger and Log Violation
   function triggerMobileViolation(type, message) {
+    window.ExamGuardInvigilatorClient?.setViolation?.(type, {
+      is_mobile_device: true,
+      app_switch_count: appSwitchCount,
+      message,
+    });
     if (window.ExamGuardTracking?.sendEvent) {
       window.ExamGuardTracking.sendEvent(type, message, {
         is_mobile_device: true,
