@@ -492,6 +492,10 @@
             <span>Avg Trust:</span>
             <strong id="counterAvgTrust">100%</strong>
           </div>
+          <button type="button" class="cockpit-pill" id="btnAutoWarnToggle" style="cursor:pointer;background:rgba(16,185,129,0.16);border-color:rgba(16,185,129,0.45);color:#34d399;">
+            <span>🤖 Auto-Warn:</span>
+            <strong id="autoWarnStateText">ON</strong>
+          </button>
           <div class="cockpit-pill status-live" id="wsStatusBadge">
             <span class="status-dot"></span>
             <span id="wsStatusText">STREAM ACTIVE</span>
@@ -583,6 +587,52 @@
         if (sessionStorage.getItem("examguard_admin_session") !== "true") {
           window.location.replace("login.html?tab=admin");
           return;
+        }
+
+        let autoWarnEnabled = localStorage.getItem("examguard_auto_warn") !== "false";
+        const autoWarnCandidateCooldowns = new Map();
+        const AUTO_WARN_MESSAGES = {
+          MOBILE_PHONE_DETECTED: "Warning! Secondary mobile phone detected. Put away all unauthorized devices immediately.",
+          MULTIPLE_FACES: "Warning! Multiple people detected in your webcam. Only the candidate may remain in view.",
+          LOOKING_AWAY: "Warning! Keep your eyes centered on the exam screen.",
+          FACE_MISSING: "Warning! Your face is not visible in the camera. Please sit centered.",
+          SCREENSHOT_ATTEMPT: "Warning! Screenshot or screen capture is strictly prohibited.",
+          TAB_SWITCH: "Warning! Tab switching is prohibited. Stay inside the exam screen.",
+          FULLSCREEN_EXIT: "Warning! Fullscreen exit detected. Return to fullscreen immediately.",
+        };
+
+        const btnAutoWarnToggle = document.getElementById("btnAutoWarnToggle");
+        const autoWarnStateText = document.getElementById("autoWarnStateText");
+        function syncAutoWarnBadge() {
+          if (!btnAutoWarnToggle || !autoWarnStateText) return;
+          autoWarnStateText.textContent = autoWarnEnabled ? "ON" : "OFF";
+          btnAutoWarnToggle.style.background = autoWarnEnabled ? "rgba(16,185,129,0.16)" : "rgba(148,163,184,0.14)";
+          btnAutoWarnToggle.style.borderColor = autoWarnEnabled ? "rgba(16,185,129,0.45)" : "rgba(148,163,184,0.35)";
+          btnAutoWarnToggle.style.color = autoWarnEnabled ? "#34d399" : "#cbd5e1";
+        }
+        syncAutoWarnBadge();
+        btnAutoWarnToggle?.addEventListener("click", () => {
+          autoWarnEnabled = !autoWarnEnabled;
+          localStorage.setItem("examguard_auto_warn", autoWarnEnabled ? "true" : "false");
+          syncAutoWarnBadge();
+        });
+
+        function maybeAutoWarnCandidate(cand, violationType) {
+          if (!autoWarnEnabled || !cand || !cand.sessionId || cand.isTerminated) return;
+          const vKey = String(violationType || "").toUpperCase();
+          const msg = AUTO_WARN_MESSAGES[vKey];
+          if (!msg) return;
+          const coolKey = `${cand.sessionId}:${vKey}`;
+          const now = Date.now();
+          if (now - (autoWarnCandidateCooldowns.get(coolKey) || 0) < 12000) return;
+          autoWarnCandidateCooldowns.set(coolKey, now);
+          sendWsMessage({
+            type: "TRIGGER_AUDIO_ALERT",
+            sessionId: cand.sessionId,
+            message: msg,
+            autoTriggered: true,
+            violationType: vKey,
+          });
         }
 
         const query = new URLSearchParams(window.location.search);
@@ -996,6 +1046,11 @@
                     candidates.unshift(cand);
                   }
 
+                  // Automatically send voice warning when Auto-Warn is ON
+                  if (cand.latestViolation) {
+                    maybeAutoWarnCandidate(cand, cand.latestViolation);
+                  }
+
                   // Check for high-severity AI/Security alerts (with 15s cooldown per candidate)
                   if (["MOBILE_PHONE_DETECTED", "MULTIPLE_FACES", "SCREENSHOT_ATTEMPT"].includes(cand.latestViolation)) {
                     const lastAlertAt = emergencyAlertCooldowns.get(cand.sessionId) || 0;
@@ -1006,7 +1061,7 @@
                         : cand.latestViolation === "SCREENSHOT_ATTEMPT"
                           ? "Candidate attempted a screenshot or copy!"
                           : "Webcam AI detected a secondary mobile phone in candidate's exam area!";
-                      triggerEmergencyAlert(cand, alertMsg);
+                      triggerEmergencyAlert(cand, alertMsg + (autoWarnEnabled ? " (🤖 Auto-Warning sent!)" : ""));
                     }
                   }
 
@@ -1030,13 +1085,14 @@
                       isTerminated: false,
                     });
                   }
+                  maybeAutoWarnCandidate({ sessionId: sid, name: data.name, rollNo: data.rollNo }, data.violation);
                   scheduleRenderMatrix();
                   emergencyAlertCooldowns.set(sid, Date.now());
                   triggerEmergencyAlert({
                     sessionId: sid,
                     name: data.name,
                     rollNo: data.rollNo,
-                  }, data.message || "Critical integrity violation detected!");
+                  }, (data.message || "Critical integrity violation detected!") + (autoWarnEnabled ? " (🤖 Auto-Warning sent!)" : ""));
                 } else if (data.type === "CANDIDATE_FREEZE_UPDATED") {
                   const cand = candidates.find(c => c.sessionId === data.sessionId);
                   if (cand) {

@@ -16,6 +16,7 @@ from app.core.security import (
     require_teacher,
     require_tenant_institute_id,
     require_user_id,
+    validate_exam_schedule_bounds,
 )
 from app.db.models import (
     Batch,
@@ -442,6 +443,12 @@ async def create_teacher_exam(
         if payload.subject_id is not None and subject_ids and payload.subject_id not in subject_ids:
             raise HTTPException(status_code=403, detail="You are not assigned to this subject.")
 
+    sa, ea = validate_exam_schedule_bounds(payload.starts_at, payload.ends_at)
+    effective_status = (
+        "SCHEDULED"
+        if (sa and sa > datetime.now(timezone.utc) and payload.status == "LIVE")
+        else payload.status
+    )
     inst = await db.get(Institute, inst_id)
     slug_base = "".join(c.lower() if c.isalnum() else "-" for c in payload.title.strip()).strip("-")[:60] or "exam"
     slug = f"{slug_base}-{inst_id}-{int(datetime.now(timezone.utc).timestamp())}"
@@ -464,9 +471,9 @@ async def create_teacher_exam(
         randomize_options=payload.randomize_options,
         proctor_config_json=json.dumps(payload.proctor_config),
         instructions=payload.instructions,
-        status=payload.status,
-        starts_at=payload.starts_at,
-        ends_at=payload.ends_at,
+        status=effective_status,
+        starts_at=sa,
+        ends_at=ea,
     )
     db.add(exam)
     await db.flush()

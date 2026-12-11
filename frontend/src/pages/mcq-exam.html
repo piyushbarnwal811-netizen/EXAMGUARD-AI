@@ -395,6 +395,8 @@
           Please enter your credentials below. Your session will be watermarked and proctored.
         </p>
 
+        <div id="examScheduleGateBanner" style="display:none;border-radius:12px;padding:16px;margin-bottom:18px;text-align:center;line-height:1.5;"></div>
+
         <form id="onboardingForm" style="text-align:left;display:grid;gap:14px;">
           <label>
             <span style="font-size:0.8rem;font-weight:700;color:#fff;">Student Full Name <span style="color:#ff4b5c;">*</span></span>
@@ -727,6 +729,121 @@
         topbarExamTitle.textContent = examTitle;
         document.title = `${examTitle} | ${coachingName}`;
 
+        const scheduleGateBanner = document.getElementById("examScheduleGateBanner");
+        let scheduleStartsMs = query.get("starts_at") ? Date.parse(query.get("starts_at")) : NaN;
+        let scheduleEndsMs = query.get("ends_at") ? Date.parse(query.get("ends_at")) : NaN;
+        let serverClockOffsetMs = 0;
+        let forcedClosedReason = "";
+        let scheduleWatcherId = null;
+
+        function fmtCountdown(ms) {
+          const totalSec = Math.max(0, Math.ceil(ms / 1000));
+          const hrs = Math.floor(totalSec / 3600);
+          const mins = Math.floor((totalSec % 3600) / 60);
+          const secs = totalSec % 60;
+          return [hrs, mins, secs].map((v) => String(v).padStart(2, "0")).join(":");
+        }
+
+        function renderScheduleGateState() {
+          if (!scheduleGateBanner || !onboardingForm) return;
+          const submitBtn = onboardingForm.querySelector('button[type="submit"]');
+          const nowMs = Date.now() + serverClockOffsetMs;
+          const hasStart = Number.isFinite(scheduleStartsMs);
+          const hasEnd = Number.isFinite(scheduleEndsMs);
+
+          if (forcedClosedReason) {
+            scheduleGateBanner.style.display = "block";
+            scheduleGateBanner.style.background = "rgba(239,68,68,0.14)";
+            scheduleGateBanner.style.border = "1px solid rgba(248,113,113,0.45)";
+            scheduleGateBanner.style.color = "#fecaca";
+            scheduleGateBanner.innerHTML = `<div style="font-size:1.15rem;font-weight:800;margin-bottom:6px;">🔒 Exam Not Accessible</div><div style="font-size:0.88rem;">${escapeHtml(forcedClosedReason)}</div>`;
+            onboardingForm.style.display = "none";
+            if (submitBtn) submitBtn.disabled = true;
+            return;
+          }
+
+          if (hasStart && nowMs < scheduleStartsMs) {
+            const diff = scheduleStartsMs - nowMs;
+            scheduleGateBanner.style.display = "block";
+            scheduleGateBanner.style.background = "rgba(245,158,11,0.14)";
+            scheduleGateBanner.style.border = "1px solid rgba(251,191,36,0.5)";
+            scheduleGateBanner.style.color = "#fde68a";
+            scheduleGateBanner.innerHTML = `
+              <div style="font-size:1.1rem;font-weight:800;margin-bottom:6px;">⏰ Exam Has Not Started Yet</div>
+              <div style="font-size:0.85rem;color:#e2e8f0;">Scheduled Start: <strong>${escapeHtml(new Date(scheduleStartsMs).toLocaleString())}</strong>${hasEnd ? `<br>Last Time: <strong>${escapeHtml(new Date(scheduleEndsMs).toLocaleString())}</strong>` : ""}</div>
+              <div style="margin-top:10px;font-family:'JetBrains Mono',monospace;font-size:1.35rem;font-weight:800;color:#38bdf8;">Starts in ${fmtCountdown(diff)}</div>
+              <div style="margin-top:6px;font-size:0.78rem;color:#cbd5e1;">(परीक्षा निर्धारित समय पर अपने आप खुल जाएगी)</div>
+            `;
+            onboardingForm.style.display = "none";
+            if (submitBtn) submitBtn.disabled = true;
+            return;
+          }
+
+          if (hasEnd && nowMs > scheduleEndsMs) {
+            scheduleGateBanner.style.display = "block";
+            scheduleGateBanner.style.background = "rgba(239,68,68,0.14)";
+            scheduleGateBanner.style.border = "1px solid rgba(248,113,113,0.45)";
+            scheduleGateBanner.style.color = "#fecaca";
+            scheduleGateBanner.innerHTML = `
+              <div style="font-size:1.1rem;font-weight:800;margin-bottom:6px;">🔒 Exam Window Closed</div>
+              <div style="font-size:0.85rem;color:#e2e8f0;">This exam ended at <strong>${escapeHtml(new Date(scheduleEndsMs).toLocaleString())}</strong>.</div>
+              <div style="margin-top:6px;font-size:0.78rem;color:#cbd5e1;">(निर्धारित अंतिम समय समाप्त हो चुका है, अब परीक्षा शुरू नहीं हो सकती।)</div>
+            `;
+            onboardingForm.style.display = "none";
+            if (submitBtn) submitBtn.disabled = true;
+            if (scheduleWatcherId) {
+              clearInterval(scheduleWatcherId);
+              scheduleWatcherId = null;
+            }
+            return;
+          }
+
+          if (hasStart || hasEnd) {
+            scheduleGateBanner.style.display = "block";
+            scheduleGateBanner.style.background = "rgba(16,185,129,0.12)";
+            scheduleGateBanner.style.border = "1px solid rgba(52,211,153,0.35)";
+            scheduleGateBanner.style.color = "#a7f3d0";
+            scheduleGateBanner.innerHTML = `<div style="font-size:0.84rem;font-weight:700;">🟢 Exam Window Active${hasEnd ? ` · Closes at ${escapeHtml(new Date(scheduleEndsMs).toLocaleString())}` : ""}</div>`;
+          } else {
+            scheduleGateBanner.style.display = "none";
+          }
+          onboardingForm.style.display = "grid";
+          if (submitBtn) submitBtn.disabled = false;
+        }
+
+        async function syncExamScheduleGate() {
+          if (examId && examId !== "exam_default") {
+            try {
+              const metaRes = await fetch(`${getApiBase()}/exam/coaching-exam/${encodeURIComponent(examId)}`);
+              if (metaRes.ok) {
+                const meta = await metaRes.json();
+                if (meta.starts_at) scheduleStartsMs = Date.parse(meta.starts_at);
+                if (meta.ends_at) scheduleEndsMs = Date.parse(meta.ends_at);
+                const ss = meta.schedule_state;
+                if (ss && ss.server_time) {
+                  const srvMs = Date.parse(ss.server_time);
+                  if (Number.isFinite(srvMs)) {
+                    serverClockOffsetMs = srvMs - Date.now();
+                  }
+                }
+                if (ss && !ss.allowed && ss.state !== "NOT_STARTED" && ss.state !== "OPEN") {
+                  forcedClosedReason = ss.detail || "Exam window is closed.";
+                } else {
+                  forcedClosedReason = "";
+                }
+              }
+            } catch (_) {}
+          }
+          renderScheduleGateState();
+          if ((Number.isFinite(scheduleStartsMs) || Number.isFinite(scheduleEndsMs)) && !scheduleWatcherId) {
+            scheduleWatcherId = setInterval(() => {
+              if (examFinalized || activeExamSection.style.display !== "none") return;
+              renderScheduleGateState();
+            }, 1000);
+          }
+        }
+        syncExamScheduleGate();
+
         // Initialize Dynamic Anti-Leak Watermark
         function updateWatermark(name, roll, coaching) {
           const overlay = document.getElementById("examWatermarkOverlay");
@@ -782,6 +899,7 @@
             }, 4);
             if (res.status === 409 || res.status === 403) {
               const errData = await res.json().catch(() => ({}));
+              syncExamScheduleGate();
               alert(errData.detail || "⚠️ Exam access restricted or already submitted.");
               if (submitBtn) {
                 submitBtn.disabled = false;
@@ -1310,7 +1428,7 @@
           finalizeExam();
         });
 
-        function showCompletedReceipt(name, roll, coaching, answered, total) {
+        function showCompletedReceipt(name, roll, coaching, answered, total, result = null) {
           examFinalized = true;
           if (timerInterval) clearInterval(timerInterval);
           window.onbeforeunload = null;
@@ -1342,7 +1460,7 @@
           try {
             localStorage.setItem(
               `examguard_completed_${examId}_${roll}`,
-              JSON.stringify({ name, roll, coaching, answered, total, submittedAt: new Date().toISOString() })
+              JSON.stringify({ name, roll, coaching, answered, total, result, submittedAt: new Date().toISOString() })
             );
             localStorage.removeItem(`examguard_answers_${examId}_${roll}`);
             localStorage.removeItem(`examguard_unsynced_${examId}_${roll}`);
@@ -1353,24 +1471,51 @@
             localStorage.removeItem("examguard_session_id");
           } catch (_) {}
 
+          const hasScore = result && result.results_published !== false && typeof result.score !== "undefined";
+          const resultsHeld = result && result.results_published === false;
+          const displayAnswered = hasScore ? Number(result.answered_count ?? answered) : answered;
+          const displayTotal = hasScore ? Number(result.total_questions || total || 0) : total;
+          const scoreBadgeHtml = hasScore
+            ? `
+                <div style="background:linear-gradient(135deg,rgba(16,185,129,0.16),rgba(14,165,233,0.12));border:1px solid ${result.passed ? "rgba(52,211,153,0.45)" : "rgba(251,191,36,0.45)"};border-radius:14px;padding:18px;margin-bottom:16px;">
+                  <div style="font-size:0.78rem;text-transform:uppercase;letter-spacing:0.08em;color:#94a3b8;margin-bottom:6px;">Instant Exam Result (तुरंत परिणाम)</div>
+                  <div style="display:flex;align-items:baseline;justify-content:center;gap:12px;flex-wrap:wrap;">
+                    <span style="font-size:2.2rem;font-weight:800;color:${result.passed ? "#34d399" : "#fbbf24"};">${Number(result.score)} <span style="font-size:1.1rem;color:#94a3b8;font-weight:600;">/ ${Number(result.max_marks)}</span></span>
+                    <span style="font-size:1.15rem;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(15,23,42,0.85);color:#f8fafc;">${Number(result.percentage)}%</span>
+                  </div>
+                  <div style="margin-top:8px;font-size:0.9rem;font-weight:700;color:${result.passed ? "#34d399" : "#fbbf24"};">
+                    ${result.passed ? "✅ PASSED (उत्तीर्ण)" : "📘 COMPLETED — BELOW PASSING MARKS"}
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);font-size:0.84rem;">
+                    <div><div class="muted" style="font-size:0.75rem;">Correct (सही)</div><strong style="color:#34d399;font-size:1.05rem;">${Number(result.correct_count ?? 0)}</strong></div>
+                    <div><div class="muted" style="font-size:0.75rem;">Wrong (गलत)</div><strong style="color:#f87171;font-size:1.05rem;">${Number(result.wrong_count ?? 0)}</strong></div>
+                    <div><div class="muted" style="font-size:0.75rem;">Skipped (छूटे)</div><strong style="color:#cbd5e1;font-size:1.05rem;">${Number(result.unanswered_count ?? 0)}</strong></div>
+                  </div>
+                </div>
+              `
+            : resultsHeld
+              ? `<div style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:12px;padding:12px;margin-bottom:16px;font-size:0.88rem;color:#fcd34d;">⏳ Results will be published shortly by your institute.<br><span style="font-size:0.8rem;">(परिणाम संस्थान द्वारा जल्द जारी किए जाएंगे।)</span></div>`
+              : "";
+
           document.body.innerHTML = `
             <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;">
-              <div class="exam-hero-card" style="max-width:520px;width:100%;padding:40px 24px;border:1px solid rgba(0,230,118,0.4);box-shadow:0 0 50px rgba(0,230,118,0.2);">
-                <div style="font-size:48px;margin-bottom:12px;">🎉</div>
+              <div class="exam-hero-card" style="max-width:540px;width:100%;padding:36px 24px;border:1px solid rgba(0,230,118,0.4);box-shadow:0 0 50px rgba(0,230,118,0.2);">
+                <div style="font-size:48px;margin-bottom:12px;">${hasScore ? "🏆" : "🎉"}</div>
                 <div class="hero-shield-badge" style="border-color:#10b981;color:#34d399;">Assessment Finalized</div>
                 <h1 style="font-size:1.8rem;margin:16px 0 8px;color:#fff;">Exam Submitted Successfully</h1>
-                <p class="muted" style="font-size:0.9rem;line-height:1.5;margin-bottom:24px;">
+                <p class="muted" style="font-size:0.9rem;line-height:1.5;margin-bottom:18px;">
                   Thank you, <strong>${escapeHtml(name)}</strong> (${escapeHtml(roll)})!<br>
                   Your proctored test responses have been securely uploaded to <strong>${escapeHtml(coaching)}</strong>.
                 </p>
+                ${scoreBadgeHtml}
                 <div style="background:rgba(15,23,42,0.8);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:16px;margin-bottom:24px;font-size:0.9rem;">
                   <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
                     <span class="muted">Questions Answered:</span>
-                    <strong style="color:#34d399;">${answered} ${total ? `/ ${total}` : ""}</strong>
+                    <strong style="color:#34d399;">${displayAnswered} ${displayTotal ? `/ ${displayTotal}` : ""}</strong>
                   </div>
                   <div style="display:flex;justify-content:space-between;">
                     <span class="muted">Verification Status:</span>
-                    <strong style="color:#00f2fe;">Proctor Verified ✓</strong>
+                    <strong style="color:#00f2fe;">Proctor Verified ✓${hasScore && typeof result.trust_score !== "undefined" ? ` (Trust ${Number(result.trust_score)}%)` : ""}</strong>
                   </div>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:12px;">
@@ -1447,20 +1592,27 @@
           // Flush ALL selectedAnswers (not just unsyncedAnswers) before marking EXAM_END
           await flushAllSelectedAnswers(false);
 
+          let examResult = null;
           const token = localStorage.getItem("examguard_token");
           if (token) {
             try {
-              await fetchWithRetry(`${getApiBase()}/exam/timestamp?event=EXAM_END`, {
+              const endRes = await fetchWithRetry(`${getApiBase()}/exam/timestamp?event=EXAM_END`, {
                 method: "POST",
                 headers: { Authorization: `Bearer ${token}` },
                 keepalive: true,
               }, 4);
+              if (endRes && endRes.ok) {
+                const endData = await endRes.json().catch(() => null);
+                if (endData && endData.result) {
+                  examResult = endData.result;
+                }
+              }
             } catch (_) {}
           }
 
           const total = maxAttemptQuestions > 0 ? Math.min(questions.length, maxAttemptQuestions) : questions.length;
           const answered = Object.keys(selectedAnswers).length;
-          showCompletedReceipt(studentName, studentRoll, coachingName, answered, total);
+          showCompletedReceipt(studentName, studentRoll, coachingName, answered, total, examResult);
         }
 
         // Check if candidate already has an active session or completed exam on load
@@ -1474,7 +1626,7 @@
               const completedRaw = localStorage.getItem(`examguard_completed_${examId}_${storedRoll}`);
               if (completedRaw) {
                 const c = JSON.parse(completedRaw);
-                showCompletedReceipt(c.name || studentName, c.roll || storedRoll, c.coaching || coachingName, c.answered || 0, c.total || 0);
+                showCompletedReceipt(c.name || studentName, c.roll || storedRoll, c.coaching || coachingName, c.answered || 0, c.total || 0, c.result || null);
                 return;
               }
             } catch (_) {}
@@ -1489,7 +1641,8 @@
             if (res.ok) {
               const data = await res.json();
               if (data.is_submitted) {
-                showCompletedReceipt(studentName || data.candidate_name, studentRoll || data.roll_no, coachingName, 0, 0);
+                const r = data.result || null;
+                showCompletedReceipt(studentName || data.candidate_name, studentRoll || data.roll_no, coachingName, r?.answered_count || 0, r?.total_questions || 0, r);
               } else if (data.remaining_seconds > 0) {
                 // Resume seamlessly from where the student left off
                 remainingSeconds = data.remaining_seconds;

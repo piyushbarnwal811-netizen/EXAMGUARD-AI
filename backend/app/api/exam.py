@@ -18,11 +18,14 @@ from app.config import get_settings
 from app.core.security import (
     create_access_token,
     enforce_exam_device_and_browser_policy,
+    enforce_exam_schedule_window,
+    get_exam_schedule_state,
     get_subject_institute_id,
     require_admin,
     require_student,
     require_teacher,
     require_tenant_institute_id,
+    validate_exam_schedule_bounds,
 )
 from app.db.models import (
     Exam,
@@ -168,6 +171,97 @@ def effective_paper_target(paper_questions: list[Question], max_attempt: int | N
     return total_cnt, round(sum(float(q.marks) for q in paper_questions), 2)
 
 
+async def compute_session_mcq_result(
+    db: AsyncSession,
+    sess: ExamSession,
+    ex: Exam | None = None,
+    prefetched_resp_rows: list[tuple[Response, Question]] | None = None,
+) -> dict[str, Any]:
+    """Computes authoritative MCQ score breakdown for a completed exam session."""
+    if ex is None and sess.exam_id:
+        ex = await db.get(Exam, int(sess.exam_id))
+
+    is_published = bool(ex.results_published) if ex else True
+    paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
+    max_att = _extract_max_attempt_questions(ex)
+    target_q_cnt, target_max_m = effective_paper_target(paper_questions, max_att)
+
+    if prefetched_resp_rows is None:
+        prefetched_resp_rows = (
+            await db.execute(
+                select(Response, Question)
+                .join(Question, Question.id == Response.question_id)
+                .where(Response.student_id == sess.student_id)
+            )
+        ).all()
+
+    paper_ids = {q.id for q in paper_questions}
+    dedup: dict[int, tuple[Response, Question]] = {}
+    for r, q in prefetched_resp_rows:
+        if not (r.session_id == sess.id or r.session_id is None):
+            continue
+        if paper_ids and q.id not in paper_ids:
+            continue
+        if q.id not in dedup or r.session_id == sess.id:
+            dedup[q.id] = (r, q)
+
+    sess_resps = list(dedup.values())
+
+    if not is_published:
+        return {
+            "session_id": sess.id,
+            "exam_id": ex.id if ex else None,
+            "exam_title": ex.title if ex else (sess.location or "Examination"),
+            "results_published": False,
+            "status": "RESULTS_PENDING",
+            "answered_count": len(sess_resps),
+            "total_questions": target_q_cnt if target_q_cnt > 0 else len(sess_resps),
+            "trust_score": round(float(sess.trust_score), 1),
+            "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
+        }
+
+    correct_cnt = 0
+    wrong_cnt = 0
+    earned = 0.0
+    for r, q in sess_resps:
+        is_right = (r.selected_option or "").strip().upper() == (q.correct_option or "").strip().upper()
+        if is_right:
+            correct_cnt += 1
+        else:
+            wrong_cnt += 1
+        if r.marks_awarded is not None:
+            earned += float(r.marks_awarded)
+        else:
+            earned += float(q.marks) if is_right else -float(q.negative_marks or 0.0)
+
+    total_q = target_q_cnt if target_q_cnt > 0 else len(sess_resps)
+    unanswered_cnt = max(0, total_q - len(sess_resps))
+    max_m = target_max_m if target_max_m > 0 else sum(float(q.marks) for _, q in sess_resps)
+    pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
+    passing_marks = float(ex.passing_marks) if ex and ex.passing_marks is not None else 0.0
+    passed = (earned >= passing_marks) if passing_marks > 0 else (pct >= 33.0 if max_m > 0 else True)
+
+    return {
+        "session_id": sess.id,
+        "exam_id": ex.id if ex else None,
+        "exam_title": ex.title if ex else (sess.location or "Examination"),
+        "results_published": True,
+        "status": sess.status,
+        "answered_count": len(sess_resps),
+        "correct_count": correct_cnt,
+        "wrong_count": wrong_cnt,
+        "unanswered_count": unanswered_cnt,
+        "total_questions": total_q,
+        "score": round(float(earned), 2),
+        "max_marks": round(float(max_m), 2),
+        "percentage": pct,
+        "passing_marks": passing_marks,
+        "passed": passed,
+        "trust_score": round(float(sess.trust_score), 1),
+        "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
+    }
+
+
 @router.get("/questions", response_model=list[QuestionOut])
 async def get_questions(
     request: Request,
@@ -179,11 +273,13 @@ async def get_questions(
 
     if exam_id:
         exam_obj = await db.get(Exam, int(exam_id))
-        if exam_obj and exam_obj.proctor_config_json:
-            try:
-                enforce_exam_device_and_browser_policy(request, json.loads(exam_obj.proctor_config_json))
-            except ValueError:
-                pass
+        if exam_obj:
+            enforce_exam_schedule_window(exam_obj)
+            if exam_obj.proctor_config_json:
+                try:
+                    enforce_exam_device_and_browser_policy(request, json.loads(exam_obj.proctor_config_json))
+                except ValueError:
+                    pass
 
     questions = await resolve_questions_for_scope(db, inst_id, int(exam_id) if exam_id else None)
     if not questions and inst_id is None and not exam_id:
@@ -237,7 +333,21 @@ async def get_exam_session_status(
         await db.commit()
 
     exam_obj = await db.get(Exam, int(session.exam_id)) if session.exam_id else None
+    if exam_obj and exam_obj.ends_at:
+        ea = exam_obj.ends_at if exam_obj.ends_at.tzinfo else exam_obj.ends_at.replace(tzinfo=timezone.utc)
+        window_remaining = max(0, int((ea - now).total_seconds()))
+        remaining_seconds = min(remaining_seconds, window_remaining)
+        if remaining_seconds == 0 and session.end_time is None:
+            session.end_time = now
+            is_submitted = True
+            await db.commit()
+
     max_attempt_questions = _extract_max_attempt_questions(exam_obj)
+    instant_result = (
+        await compute_session_mcq_result(db, session, exam_obj)
+        if is_submitted
+        else None
+    )
 
     return {
         "session_id": session.id,
@@ -252,6 +362,7 @@ async def get_exam_session_status(
         "is_submitted": is_submitted,
         "submitted_at": session.end_time.isoformat() if session.end_time else None,
         "max_attempt_questions": max_attempt_questions,
+        "result": instant_result,
     }
 
 
@@ -534,7 +645,7 @@ async def save_timestamp(
     event: str,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     student_id = int(subject["student_id"])
     timestamp = datetime.now(timezone.utc)
     normalized_event = event.strip().upper().replace("-", "_").replace(" ", "_")
@@ -543,11 +654,12 @@ async def save_timestamp(
     if normalized_event in {"END", "EXAM_END", "SUBMIT"}:
         if session:
             if session.end_time is not None:
-                # Idempotent single finalization: already finalized
+                # Idempotent single finalization: already finalized — return instant result
                 return {
                     "event": normalized_event,
                     "timestamp": session.end_time.isoformat(),
                     "status": "already_submitted",
+                    "result": await compute_session_mcq_result(db, session),
                 }
             session.end_time = timestamp
 
@@ -564,7 +676,15 @@ async def save_timestamp(
         )
     )
     await db.commit()
-    return {"event": normalized_event, "timestamp": timestamp.isoformat(), "status": "recorded"}
+    instant_result = None
+    if normalized_event in {"END", "EXAM_END", "SUBMIT"} and session:
+        instant_result = await compute_session_mcq_result(db, session)
+    return {
+        "event": normalized_event,
+        "timestamp": timestamp.isoformat(),
+        "status": "recorded",
+        "result": instant_result,
+    }
 
 
 @router.get("/admin/questions", response_model=list[QuestionAdminOut])
@@ -1183,6 +1303,10 @@ async def publish_coaching_exam(
         "max_attempt_questions": payload.max_attempt_questions,
     }
 
+    sa, ea = validate_exam_schedule_bounds(payload.starts_at, payload.ends_at)
+    now_utc = datetime.now(timezone.utc)
+    initial_status = "SCHEDULED" if (sa and sa > now_utc) else "LIVE"
+
     persisted_exam = Exam(
         institute_id=tenant_id,
         slug=slug,
@@ -1192,8 +1316,10 @@ async def publish_coaching_exam(
         duration_minutes=payload.duration_minutes,
         proctor_config_json=json.dumps(proctor_cfg_dict),
         instructions=instructions_text,
-        status="LIVE",
+        status=initial_status,
         enrollment_mode="OPEN_LINK",
+        starts_at=sa,
+        ends_at=ea,
         created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
     )
     db.add(persisted_exam)
@@ -1206,7 +1332,12 @@ async def publish_coaching_exam(
         actor_identifier=str(admin.get("sub") or "admin"),
         actor_role=str(admin.get("role") or "admin"),
         institute_id=tenant_id,
-        details={"slug": slug, "duration_minutes": payload.duration_minutes},
+        details={
+            "slug": slug,
+            "duration_minutes": payload.duration_minutes,
+            "starts_at": sa.isoformat() if sa else None,
+            "ends_at": ea.isoformat() if ea else None,
+        },
     )
     await db.commit()
 
@@ -1217,7 +1348,9 @@ async def publish_coaching_exam(
         "exam_title": payload.exam_title.strip(),
         "duration_minutes": payload.duration_minutes,
         "instructions": instructions_text,
-        "published_at": persisted_exam.created_at.isoformat() if persisted_exam.created_at else datetime.now(timezone.utc).isoformat(),
+        "starts_at": sa.isoformat() if sa else None,
+        "ends_at": ea.isoformat() if ea else None,
+        "published_at": persisted_exam.created_at.isoformat() if persisted_exam.created_at else now_utc.isoformat(),
     }
     published_coaching_exams[slug] = exam_data
 
@@ -1227,6 +1360,10 @@ async def publish_coaching_exam(
         "duration": payload.duration_minutes,
         "exam_id": slug,
     }
+    if sa:
+        q_dict["starts_at"] = sa.isoformat()
+    if ea:
+        q_dict["ends_at"] = ea.isoformat()
     if payload.strict_safe_browser and payload.block_mobile:
         q_dict["strict_mode"] = "1"
     else:
@@ -1256,11 +1393,17 @@ async def publish_coaching_exam(
         device_line = "📱 *Device:* 100% Mobile & PC Friendly"
         instr_line = "⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active."
 
+    schedule_line = ""
+    if sa or ea:
+        s_txt = sa.strftime("%d %b %Y %H:%M UTC") if sa else "Now"
+        e_txt = ea.strftime("%d %b %Y %H:%M UTC") if ea else "No Hard End"
+        schedule_line = f"\n🗓️ *Exam Window:* {s_txt} → {e_txt}"
+
     whatsapp_text = (
         f"📝 *Online Proctored Exam Announcement*\n"
         f"🏛️ *Institute:* {effective_coaching}\n"
         f"📚 *Exam:* {payload.exam_title.strip()}\n"
-        f"⏱️ *Duration:* {payload.duration_minutes} Minutes\n"
+        f"⏱️ *Duration:* {payload.duration_minutes} Minutes{schedule_line}\n"
         f"{device_line}\n\n"
         f"👉 *Start Exam Here:* {shareable_url}\n\n"
         f"{instr_line}"
@@ -1274,6 +1417,8 @@ async def publish_coaching_exam(
         coaching_name=effective_coaching,
         exam_title=payload.exam_title.strip(),
         duration_minutes=payload.duration_minutes,
+        starts_at=sa,
+        ends_at=ea,
         shareable_url=shareable_url,
         whatsapp_share_url=whatsapp_share_url,
     )
@@ -1281,7 +1426,7 @@ async def publish_coaching_exam(
 
 @router.get("/coaching-exam/{slug}")
 async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_db)):
-    """Retrieves persisted coaching exam metadata by slug."""
+    """Retrieves persisted coaching exam metadata and server-enforced schedule window by slug."""
     res = await db.execute(select(Exam).where(Exam.slug == slug))
     exam_row = res.scalar_one_or_none()
     if exam_row:
@@ -1299,6 +1444,9 @@ async def get_published_coaching_exam(slug: str, db: AsyncSession = Depends(get_
             "duration_minutes": exam_row.duration_minutes,
             "instructions": exam_row.instructions,
             "status": exam_row.status,
+            "starts_at": exam_row.starts_at.isoformat() if exam_row.starts_at else None,
+            "ends_at": exam_row.ends_at.isoformat() if exam_row.ends_at else None,
+            "schedule_state": get_exam_schedule_state(exam_row),
             "proctor_config": proctor_cfg,
             "published_at": exam_row.created_at.isoformat() if exam_row.created_at else None,
         }
@@ -1840,8 +1988,6 @@ async def start_student_exam_session(
     exam = await db.get(Exam, exam_id)
     if not exam or (student.institute_id is not None and exam.institute_id != student.institute_id):
         raise HTTPException(status_code=404, detail="Examination not found for your institute.")
-    if exam.status != "LIVE":
-        raise HTTPException(status_code=403, detail=f"Examination is not currently live (status: {exam.status}).")
     if not await _student_can_access_exam(db, student, exam):
         raise HTTPException(status_code=403, detail="You are not assigned to this examination.")
 
@@ -1852,16 +1998,7 @@ async def start_student_exam_session(
         except Exception:
             proctor_cfg = {}
     enforce_exam_device_and_browser_policy(request, proctor_cfg)
-
-    now_utc = datetime.now(timezone.utc)
-    if exam.starts_at:
-        sa = exam.starts_at if exam.starts_at.tzinfo else exam.starts_at.replace(tzinfo=timezone.utc)
-        if now_utc < sa:
-            raise HTTPException(status_code=403, detail="Examination window has not started yet.")
-    if exam.ends_at:
-        ea = exam.ends_at if exam.ends_at.tzinfo else exam.ends_at.replace(tzinfo=timezone.utc)
-        if now_utc > ea:
-            raise HTTPException(status_code=403, detail="Examination window has ended.")
+    enforce_exam_schedule_window(exam)
 
     active_sess = (
         await db.execute(
@@ -1968,49 +2105,10 @@ async def get_student_results(
 
     out = []
     for sess, ex in rows:
-        is_published = bool(ex.results_published) if ex else True
-        if not is_published:
-            out.append(
-                {
-                    "session_id": sess.id,
-                    "exam_title": ex.title if ex else (sess.location or "Examination"),
-                    "results_published": False,
-                    "status": "RESULTS_PENDING",
-                    "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
-                }
-            )
-            continue
-
-        paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
-        max_att = _extract_max_attempt_questions(ex)
-        paper_ids = {q.id for q in paper_questions}
-        sess_resps = [
-            (r, q) for r, q in resp_rows
-            if (r.session_id == sess.id or r.session_id is None) and (not paper_ids or q.id in paper_ids)
-        ]
-        earned = sum(
-            (r.marks_awarded if r.marks_awarded is not None else (q.marks if r.selected_option == q.correct_option else -q.negative_marks))
-            for r, q in sess_resps
-        )
-        target_q_cnt, target_max_m = effective_paper_target(paper_questions, max_att)
-        max_m = target_max_m if target_max_m > 0 else sum(float(q.marks) for _, q in sess_resps)
-        pct = round((earned / max_m) * 100.0, 1) if max_m > 0 else 0.0
         out.append(
-            {
-                "session_id": sess.id,
-                "exam_id": ex.id if ex else None,
-                "exam_title": ex.title if ex else (sess.location or "Examination"),
-                "results_published": True,
-                "status": sess.status,
-                "answered_count": len(sess_resps),
-                "total_questions": target_q_cnt if target_q_cnt > 0 else len(sess_resps),
-                "score": round(float(earned), 2),
-                "max_marks": round(float(max_m), 2),
-                "percentage": pct,
-                "passed": earned >= (ex.passing_marks if ex else 0.0),
-                "trust_score": round(float(sess.trust_score), 1),
-                "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
-            }
+            await compute_session_mcq_result(
+                db, sess, ex, prefetched_resp_rows=resp_rows
+            )
         )
     return out
 

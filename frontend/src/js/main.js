@@ -23,10 +23,10 @@ const qs = (selector) => document.querySelector(selector);
 
 function getToken() {
   return localStorage.getItem("examguard_token") ||
-         localStorage.getItem("token") ||
-         localStorage.getItem("adminToken") ||
-         localStorage.getItem("examguard_admin_token") ||
-         "";
+    localStorage.getItem("token") ||
+    localStorage.getItem("adminToken") ||
+    localStorage.getItem("examguard_admin_token") ||
+    "";
 }
 
 function clearStudentAccess() {
@@ -478,11 +478,11 @@ function renderMcqWorkspace() {
           
           <div class="mcq-options-grid">
             ${(current.options || [])
-              .map((optionText, idx) => {
-                const displayLetter = String.fromCharCode(65 + idx);
-                const canonicalValue = (optionIds && optionIds[idx]) || displayLetter;
-                const isSelected = currentSelected === canonicalValue;
-                return `
+      .map((optionText, idx) => {
+        const displayLetter = String.fromCharCode(65 + idx);
+        const canonicalValue = (optionIds && optionIds[idx]) || displayLetter;
+        const isSelected = currentSelected === canonicalValue;
+        return `
                   <label class="mcq-option-item ${isSelected ? 'selected' : ''}">
                     <div class="mcq-option-letter">${displayLetter}</div>
                     <input
@@ -496,8 +496,8 @@ function renderMcqWorkspace() {
                     <span class="mcq-check-bubble">${isSelected ? '✓' : ''}</span>
                   </label>
                 `;
-              })
-              .join("")}
+      })
+      .join("")}
           </div>
         </div>
 
@@ -529,22 +529,22 @@ function renderMcqWorkspace() {
 
         <div class="palette-grid">
           ${mcqState.questions
-            .map((q, idx) => {
-              const isAns = Boolean(mcqState.answers[q.id]);
-              const isRev = mcqState.markedForReview.has(q.id);
-              const isCurr = idx === mcqState.currentIndex;
-              let stateClass = "unanswered";
-              if (isRev) stateClass = "review";
-              else if (isAns) stateClass = "answered";
-              if (isCurr) stateClass += " active-current";
+      .map((q, idx) => {
+        const isAns = Boolean(mcqState.answers[q.id]);
+        const isRev = mcqState.markedForReview.has(q.id);
+        const isCurr = idx === mcqState.currentIndex;
+        let stateClass = "unanswered";
+        if (isRev) stateClass = "review";
+        else if (isAns) stateClass = "answered";
+        if (isCurr) stateClass += " active-current";
 
-              return `
+        return `
                 <button type="button" class="palette-btn ${stateClass}" data-goto-index="${idx}">
                   ${idx + 1}
                 </button>
               `;
-            })
-            .join("")}
+      })
+      .join("")}
         </div>
 
         <div class="palette-progress-wrap">
@@ -700,21 +700,19 @@ function renderImportResult(data, targetSelector = "[data-import-result]") {
   const hasImportCounts = "inserted" in data || "updated" in data;
   holder.innerHTML = `
     <p><strong>Total:</strong> ${Number(data.total_students || 0)}</p>
-    ${
-      hasImportCounts
-        ? `<p><strong>Inserted:</strong> ${Number(data.inserted || 0)} / <strong>Updated:</strong> ${Number(data.updated || 0)}</p>`
-        : ""
+    ${hasImportCounts
+      ? `<p><strong>Inserted:</strong> ${Number(data.inserted || 0)} / <strong>Updated:</strong> ${Number(data.updated || 0)}</p>`
+      : ""
     }
     <p><strong>Invites sent:</strong> ${Number(data.invites_sent || 0)} / <strong>Failed:</strong> ${Number(data.invites_failed || 0)}</p>
-    ${
-      failures.length
-        ? `<ul>${failures
-            .map(
-              (item) =>
-                `<li>${escapeHtml(item.email)}: ${escapeHtml(item.error)}</li>`
-            )
-            .join("")}</ul>`
-        : ""
+    ${failures.length
+      ? `<ul>${failures
+        .map(
+          (item) =>
+            `<li>${escapeHtml(item.email)}: ${escapeHtml(item.error)}</li>`
+        )
+        .join("")}</ul>`
+      : ""
     }
   `;
 }
@@ -766,7 +764,7 @@ async function uploadCsv(event) {
 
   const formData = new FormData();
   formData.append("file", uploadFile, file.name);
-  
+
   const sendInvitesEl = qs("#sendInvitesOnUpload");
   const sendInvitesFlag = sendInvitesEl ? sendInvitesEl.checked : true;
   formData.append("send_invites", sendInvitesFlag ? "true" : "false");
@@ -1010,7 +1008,7 @@ function downloadBlob(blob, filename) {
   setTimeout(() => {
     try {
       link.remove();
-    } catch (_) {}
+    } catch (_) { }
     URL.revokeObjectURL(url);
   }, 15000);
 }
@@ -1116,7 +1114,7 @@ async function loadCoachingExamFilterOptions() {
     } else {
       sel.value = "latest";
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 async function loadCoachingSubmissions() {
@@ -2589,6 +2587,23 @@ function wireMcqStudio() {
   const modeStrictBtn = qs("#pubModeStrictBtn");
   const pubStrictChk = qs("#pubStrictSeb");
   const pubMobileChk = qs("#pubBlockMobile");
+  const pubStartsAtInput = qs("#pubStartsAt");
+  const pubEndsAtInput = qs("#pubEndsAt");
+  const pubDurationInput = qs("#pubDuration");
+
+  function syncPubWindowDuration() {
+    if (!pubStartsAtInput?.value || !pubEndsAtInput?.value || !pubDurationInput) return;
+    const s = new Date(pubStartsAtInput.value);
+    const e = new Date(pubEndsAtInput.value);
+    if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime()) && e > s) {
+      const mins = Math.round((e.getTime() - s.getTime()) / 60000);
+      if (mins >= 5 && mins <= 360) {
+        pubDurationInput.value = String(mins);
+      }
+    }
+  }
+  pubStartsAtInput?.addEventListener("change", syncPubWindowDuration);
+  pubEndsAtInput?.addEventListener("change", syncPubWindowDuration);
 
   function syncPubModeButtons() {
     const isStrict = Boolean(pubStrictChk?.checked && pubMobileChk?.checked);
@@ -2639,6 +2654,31 @@ function wireMcqStudio() {
     const rawMaxAttempt = qs("#pubMaxAttemptQuestions")?.value?.trim();
     const maxAttemptQuestions = rawMaxAttempt && Number(rawMaxAttempt) > 0 ? Number(rawMaxAttempt) : null;
 
+    const rawStartsAt = pubStartsAtInput?.value?.trim() || "";
+    const rawEndsAt = pubEndsAtInput?.value?.trim() || "";
+    let startsAtIso = null;
+    let endsAtIso = null;
+    if (rawStartsAt) {
+      const sDate = new Date(rawStartsAt);
+      if (Number.isNaN(sDate.getTime())) {
+        showToast("Please select a valid Start Date & Time.", "warning");
+        return;
+      }
+      startsAtIso = sDate.toISOString();
+    }
+    if (rawEndsAt) {
+      const eDate = new Date(rawEndsAt);
+      if (Number.isNaN(eDate.getTime())) {
+        showToast("Please select a valid Last / End Date & Time.", "warning");
+        return;
+      }
+      endsAtIso = eDate.toISOString();
+    }
+    if (startsAtIso && endsAtIso && new Date(endsAtIso) <= new Date(startsAtIso)) {
+      showToast("⚠️ Last / End Time must be strictly after Start Time.", "warning");
+      return;
+    }
+
     const payload = {
       coaching_name: coachingName,
       exam_title: examTitle,
@@ -2646,6 +2686,8 @@ function wireMcqStudio() {
       max_attempt_questions: maxAttemptQuestions,
       strict_safe_browser: strictSafeBrowser,
       block_mobile: blockMobile,
+      starts_at: startsAtIso,
+      ends_at: endsAtIso,
     };
 
     try {
@@ -2659,6 +2701,8 @@ function wireMcqStudio() {
         exam: examTitle,
         duration: String(duration),
       });
+      if (startsAtIso) qParams.set("starts_at", startsAtIso);
+      if (endsAtIso) qParams.set("ends_at", endsAtIso);
       if (maxAttemptQuestions) {
         qParams.set("max_attempt", String(maxAttemptQuestions));
       }
@@ -2693,7 +2737,10 @@ function wireMcqStudio() {
           ? "⚠️ *Instructions:* Open on a Windows/Mac Laptop or Desktop inside Safe Exam Browser (Mobile & normal browsers are blocked)."
           : "⚠️ *Instructions:* Open inside Safe Exam Browser (SEB), enter your Name & Roll Number to start.";
       }
-      const waMsg = `📝 *Online Proctored Exam Announcement*\n🏛️ *Institute:* ${coachingName}\n📚 *Exam:* ${examTitle}\n⏱️ *Duration:* ${duration} Minutes\n${deviceLine}\n\n👉 *Start Exam Here:* ${shareUrl}\n\n${instructionsLine}`;
+      const windowLine = (startsAtIso || endsAtIso)
+        ? `\n🗓️ *Exam Window:* ${startsAtIso ? new Date(startsAtIso).toLocaleString() : "Now"} → ${endsAtIso ? new Date(endsAtIso).toLocaleString() : "Open"}`
+        : "";
+      const waMsg = `📝 *Online Proctored Exam Announcement*\n🏛️ *Institute:* ${coachingName}\n📚 *Exam:* ${examTitle}\n⏱️ *Duration:* ${duration} Minutes${windowLine}\n${deviceLine}\n\n👉 *Start Exam Here:* ${shareUrl}\n\n${instructionsLine}`;
       waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(waMsg)}`;
 
       if (shareableInput) shareableInput.value = shareUrl;
@@ -2765,7 +2812,7 @@ function initExamWatermark(studentName, rollNo, coachingName) {
         overlay.style.backgroundImage = `url(${canvas.toDataURL()})`;
         overlay.style.backgroundRepeat = "repeat";
       }
-    } catch {}
+    } catch { }
   }
 
   renderWatermark();
@@ -3066,10 +3113,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const isAdminPage = window.location.pathname.includes('admin.html');
   const isExamPage = window.location.pathname.includes('exam.html');
   const isLoginPage = window.location.pathname.includes('login.html');
-  
+
   // Wake up the Render backend on login/admin pages
   if (isLoginPage || isAdminPage) {
-    fetch(`${API_BASE}/ping`).catch(() => {});
+    fetch(`${API_BASE}/ping`).catch(() => { });
   }
 
   if (isExamPage && !getToken() && !isLoginPage) {
@@ -3234,7 +3281,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Resend all invites button
   qs("#resendAllInvitesBtn")?.addEventListener("click", resendAllInvites);
 
-  initializeAdminDashboard().catch(() => {});
+  initializeAdminDashboard().catch(() => { });
   initializeStudentAccess();
 });
 

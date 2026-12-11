@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
@@ -86,7 +87,7 @@ async def log_event(
     request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
-) -> dict[str, str | int | float | None]:
+) -> dict[str, Any]:
     client_ip = get_client_ip(request)
     student_id = int(subject["student_id"])
     timestamp = datetime.now(timezone.utc)
@@ -139,9 +140,11 @@ async def log_event(
 
     await db.commit()
 
+    auto_warning_sent = False
+    auto_warning_message = None
     if penalty > 0.0:
         try:
-            from app.api.invigilator_ws import hub
+            from app.api.invigilator_ws import dispatch_auto_warning, hub
 
             inst_id = session.institute_id if session else subject.get("institute_id")
             sid_str = str(session.id if session else student_id)
@@ -191,6 +194,11 @@ async def log_event(
                     },
                     institute_id=int(inst_id) if inst_id is not None else None,
                 )
+            auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
+                exam_id=exam_bucket,
+                session_id=sid_str,
+                violation_type=payload.event_type,
+            )
         except Exception:
             pass
 
@@ -201,6 +209,8 @@ async def log_event(
         "session_id": session.id if session else None,
         "trust_score": float(session.trust_score) if session and session.trust_score is not None else None,
         "timestamp": timestamp.isoformat(),
+        "autoWarningSent": auto_warning_sent,
+        "autoWarningMessage": auto_warning_message,
     }
 
 

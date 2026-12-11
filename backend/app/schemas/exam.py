@@ -160,6 +160,8 @@ class PublishCoachingExamRequest(BaseModel):
     max_attempt_questions: int | None = Field(default=None, ge=1, le=5000)
     strict_safe_browser: bool = Field(default=False)
     block_mobile: bool = Field(default=False)
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
 
 class PublishCoachingExamResponse(BaseModel):
@@ -169,6 +171,8 @@ class PublishCoachingExamResponse(BaseModel):
     coaching_name: str
     exam_title: str
     duration_minutes: int
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
     shareable_url: str
     whatsapp_share_url: str
 

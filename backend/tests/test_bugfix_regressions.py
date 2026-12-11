@@ -1,5 +1,5 @@
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import openpyxl
 
@@ -564,7 +564,18 @@ def test_batch_answer_submit_50_and_duplicate_roll_no_across_institutes(client):
 
     end_res = client.post("/api/exam/timestamp?event=EXAM_END", headers=stu1_hdr)
     assert end_res.status_code == 200
-    assert client.get("/api/exam/session-status", headers=stu1_hdr).json()["is_submitted"] is True
+    end_json = end_res.json()
+    assert end_json["result"] is not None
+    assert end_json["result"]["results_published"] is True
+    assert end_json["result"]["answered_count"] == 50
+    assert end_json["result"]["correct_count"] == 50
+    assert end_json["result"]["wrong_count"] == 0
+    assert end_json["result"]["percentage"] == 100.0
+    assert end_json["result"]["passed"] is True
+
+    status_after = client.get("/api/exam/session-status", headers=stu1_hdr).json()
+    assert status_after["is_submitted"] is True
+    assert status_after["result"]["score"] == end_json["result"]["score"]
 
     # Re-entering same submitted exam must return 409, NOT re-open the exam
     reopen = client.post(
@@ -594,6 +605,175 @@ def test_batch_answer_submit_50_and_duplicate_roll_no_across_institutes(client):
     # Synthetic ID for non-existent contest or empty export must also return 200 cleanly (never 500)
     empty_hist = client.get("/api/admin/export?contest_id=9999", headers=h1)
     assert empty_hist.status_code == 200
+
+
+def test_automatic_violation_warning_dispatch(client):
+    sa_hdr = _super_admin_headers(client)
+    inst = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "AutoWarn Institute", "username": "autowarn1", "password": "Password123"},
+    ).json()
+    client.patch(
+        f"/api/super-admin/institutes/{inst['id']}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 20},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "autowarn1", "password": "Password123"},
+    ).json()["access_token"]
+    pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers={"Authorization": f"Bearer {adm_tok}"},
+        json={"coaching_name": "AutoWarn Institute", "exam_title": "AutoWarn Test", "duration_minutes": 30},
+    ).json()
+
+    stu = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Warn Student", "roll_no": "AW01", "coaching_name": "AutoWarn Institute", "exam_id": pub["slug"]},
+    )
+    assert stu.status_code == 200, stu.text
+    stu_data = stu.json()
+    stu_hdr = {"Authorization": f"Bearer {stu_data['access_token']}"}
+
+    # Proctor violation-log triggers automatic warning payload
+    v_res = client.post(
+        "/api/v1/proctor/violation-log",
+        headers=stu_hdr,
+        json={
+            "candidateId": str(stu_data.get("student_id") or "1"),
+            "examId": str(pub["exam_id"]),
+            "timestamp": "2026-12-10T10:00:00Z",
+            "violationType": "MOBILE_PHONE_DETECTED",
+        },
+    )
+    assert v_res.status_code == 201, v_res.text
+    v_json = v_res.json()
+    assert v_json["autoWarningSent"] is True
+    assert "mobile phone" in (v_json["autoWarningMessage"] or "").lower()
+
+    # Tracking penalty event triggers automatic warning; non-penalty event does not
+    t_warn = client.post(
+        "/api/tracking/events",
+        headers=stu_hdr,
+        json={"event_type": "TAB_SWITCH"},
+    )
+    assert t_warn.status_code == 200, t_warn.text
+    t_warn_json = t_warn.json()
+    assert t_warn_json["autoWarningSent"] is True
+    assert "tab switching" in (t_warn_json["autoWarningMessage"] or "").lower()
+
+    t_ok = client.post(
+        "/api/tracking/events",
+        headers=stu_hdr,
+        json={"event_type": "CAMERA_STARTED"},
+    )
+    assert t_ok.status_code == 200, t_ok.text
+    assert t_ok.json()["autoWarningSent"] is False
+    assert t_ok.json()["autoWarningMessage"] is None
+
+
+def test_scheduled_exam_window_enforcement(client):
+    sa_hdr = _super_admin_headers(client)
+    inst = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Schedule Enforce Inst", "username": "schedinst1", "password": "Password123"},
+    ).json()
+    client.patch(
+        f"/api/super-admin/institutes/{inst['id']}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 20},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "schedinst1", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+    now = datetime.now(timezone.utc)
+
+    # 1. Invalid bounds (ends_at <= starts_at) must fail cleanly with 400
+    bad_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Schedule Enforce Inst",
+            "exam_title": "Bad Window Test",
+            "duration_minutes": 60,
+            "starts_at": (now + timedelta(hours=2)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert bad_pub.status_code == 400
+
+    # 2. Future exam (starts in +2h, ends in +3h20m) cannot be started early!
+    future_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Schedule Enforce Inst",
+            "exam_title": "Morning 8AM Test",
+            "duration_minutes": 80,
+            "starts_at": (now + timedelta(hours=2)).isoformat(),
+            "ends_at": (now + timedelta(hours=3, minutes=20)).isoformat(),
+        },
+    ).json()
+    meta_future = client.get(f"/api/exam/coaching-exam/{future_pub['slug']}").json()
+    assert meta_future["status"] == "SCHEDULED"
+    assert meta_future["schedule_state"]["allowed"] is False
+    assert meta_future["schedule_state"]["state"] == "NOT_STARTED"
+
+    early_try = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Early Student", "roll_no": "SC01", "coaching_name": "Schedule Enforce Inst", "exam_id": future_pub["slug"]},
+    )
+    assert early_try.status_code == 403
+    assert "EXAM_NOT_STARTED" in early_try.json()["detail"]
+
+    # 3. Past/ended exam cannot be started late!
+    ended_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Schedule Enforce Inst",
+            "exam_title": "Closed 920AM Test",
+            "duration_minutes": 80,
+            "starts_at": (now - timedelta(hours=3)).isoformat(),
+            "ends_at": (now - timedelta(minutes=10)).isoformat(),
+        },
+    ).json()
+    meta_ended = client.get(f"/api/exam/coaching-exam/{ended_pub['slug']}").json()
+    assert meta_ended["schedule_state"]["allowed"] is False
+    assert meta_ended["schedule_state"]["state"] == "ENDED"
+
+    late_try = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Late Student", "roll_no": "SC02", "coaching_name": "Schedule Enforce Inst", "exam_id": ended_pub["slug"]},
+    )
+    assert late_try.status_code == 403
+    assert "EXAM_ENDED" in late_try.json()["detail"]
+
+    # 4. Currently open window (started 10m ago, ends in 10m) opens cleanly AND caps remaining_seconds by ends_at
+    open_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Schedule Enforce Inst",
+            "exam_title": "Live Window Test",
+            "duration_minutes": 80,
+            "starts_at": (now - timedelta(minutes=10)).isoformat(),
+            "ends_at": (now + timedelta(minutes=10)).isoformat(),
+        },
+    ).json()
+    ok_try = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "OnTime Student", "roll_no": "SC03", "coaching_name": "Schedule Enforce Inst", "exam_id": open_pub["slug"]},
+    )
+    assert ok_try.status_code == 200, ok_try.text
+    st_hdr = {"Authorization": f"Bearer {ok_try.json()['access_token']}"}
+    sess_status = client.get("/api/exam/session-status", headers=st_hdr).json()
+    assert 0 < sess_status["remaining_seconds"] <= 605
 
 
 

@@ -298,8 +298,10 @@ async def ingest_violation_log(
     await broadcast_event(payload.examId, event_payload)
 
     # Also update Live Invigilator Cockpit WebSocket hub so trustScore & alerts reflect immediately
+    auto_warning_sent = False
+    auto_warning_message = None
     try:
-        from app.api.invigilator_ws import hub
+        from app.api.invigilator_ws import dispatch_auto_warning, hub
 
         sid_str = str(session.id if session else (payload.sessionId or student_id))
         cand_state = hub.find_candidate("ALL", sid_str) or hub.get_or_create_candidate(
@@ -320,6 +322,11 @@ async def ingest_violation_log(
             {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
             institute_id=institute_id,
         )
+        auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
+            exam_id=str(payload.examId or "ALL"),
+            session_id=sid_str,
+            violation_type=payload.violationType,
+        )
     except Exception:
         pass
 
@@ -331,6 +338,8 @@ async def ingest_violation_log(
         "isAutoTerminated": is_auto_terminated,
         "terminationReason": termination_reason,
         "tamperingDetected": tampering_detected,
+        "autoWarningSent": auto_warning_sent,
+        "autoWarningMessage": auto_warning_message,
     }
 
 

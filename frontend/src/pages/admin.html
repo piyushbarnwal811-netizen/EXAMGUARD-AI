@@ -1,1170 +1,1378 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Admin Command Center | ExamGuard Pro</title>
-    <link rel="stylesheet" href="../css/style.css" />
-  </head>
-  <body>
-    <!-- Topbar -->
-    <header class="shell topbar">
-      <div>
-        <div class="brand">ExamGuard Pro</div>
-        <p class="muted">AI-Proctored Assessment & Integrity Command Center</p>
-        <div class="security-strip">
-          <span class="status-pill success"><span class="status-dot"></span><span>SYSTEM ACTIVE</span></span>
-          <span class="status-pill"><span class="status-dot"></span><span data-admin-user-pill>Admin: admin</span></span>
-          <span class="status-pill" id="instituteBadgePill" style="display: none; background: rgba(0, 242, 254, 0.12); border-color: rgba(0, 242, 254, 0.4); color: #00f2fe;"><span class="status-dot"></span><span id="instituteBadgeText">Coaching Portal</span></span>
-          <span class="status-pill"><span class="status-dot"></span><span data-live-clock>Syncing...</span></span>
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Command Center | ExamGuard Pro</title>
+  <link rel="stylesheet" href="../css/style.css" />
+</head>
+
+<body>
+  <!-- Topbar -->
+  <header class="shell topbar">
+    <div>
+      <div class="brand">ExamGuard Pro</div>
+      <p class="muted">AI-Proctored Assessment & Integrity Command Center</p>
+      <div class="security-strip">
+        <span class="status-pill success"><span class="status-dot"></span><span>SYSTEM ACTIVE</span></span>
+        <span class="status-pill"><span class="status-dot"></span><span data-admin-user-pill>Admin: admin</span></span>
+        <span class="status-pill" id="instituteBadgePill"
+          style="display: none; background: rgba(0, 242, 254, 0.12); border-color: rgba(0, 242, 254, 0.4); color: #00f2fe;"><span
+            class="status-dot"></span><span id="instituteBadgeText">Coaching Portal</span></span>
+        <span class="status-pill"><span class="status-dot"></span><span data-live-clock>Syncing...</span></span>
+      </div>
+    </div>
+    <nav class="nav">
+      <button type="button" id="btnQuickPublishExam" class="button"
+        style="background:linear-gradient(135deg, #10b981, #059669);border:none;color:#fff;font-weight:700;padding:8px 16px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">🚀
+        Share Exam Link</button>
+      <a class="button button-primary" href="admin-live.html"
+        style="background:linear-gradient(135deg, #0284c7, #6366f1);border:none;color:#fff;font-weight:700;">📡 Live
+        Invigilator Cockpit</a>
+      <a class="button button-secondary" href="login.html">Student Portal</a>
+      <a class="button button-secondary" href="../../index.html">Home</a>
+      <button type="button" class="button-danger btn-sm" id="adminLogoutBtn">Logout</button>
+    </nav>
+  </header>
+
+  <!-- Global Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <main class="shell">
+    <!-- Admin Login Overlay Card (shown if not logged in) -->
+    <section class="card" id="adminLoginCard"
+      style="display: none; max-width: 480px; margin: 40px auto; padding: 32px 28px; border: 1px solid rgba(0,242,254,0.25); box-shadow: 0 10px 40px rgba(0,0,0,0.5);">
+      <div class="hero-shield-badge">🔐 Admin &amp; Coaching Portal | व्यवस्थापक लॉगिन</div>
+      <h2 style="margin: 12px 0 6px;">Sign In to Dashboard</h2>
+      <p class="muted" style="margin-bottom: 20px; font-size: 0.88rem;">
+        Sign in with your <strong>Super Admin</strong> account or your assigned <strong>Coaching / College ID &amp;
+          Password</strong> to access your dashboard.
+        <br><span style="font-size:0.8rem; color:#94a3b8;">(मास्टर एडमिन या अपने कोचिंग के आईडी और पासवर्ड से लॉगिन
+          करें)</span>
+      </p>
+      <form id="adminLoginForm">
+        <label style="display:block; text-align:left; margin-bottom:12px;">
+          <span style="font-weight:700; font-size:0.85rem; color:#f8fafc;">Admin Email or Coaching ID / यूज़रनेम</span>
+          <input name="username" type="text" value="" placeholder="Email ID or Coaching Username"
+            autocomplete="username" required
+            style="width:100%; padding:12px; margin-top:6px; border-radius:8px; background:rgba(15,23,42,0.9); border:1px solid var(--line); color:#fff; font-size:1rem;" />
+        </label>
+        <label style="display:block; text-align:left; margin-bottom:16px;">
+          <span style="font-weight:700; font-size:0.85rem; color:#f8fafc;">Password / पासवर्ड</span>
+          <input name="password" type="password" value="" placeholder="••••••••" autocomplete="current-password"
+            required
+            style="width:100%; padding:12px; margin-top:6px; border-radius:8px; background:rgba(15,23,42,0.9); border:1px solid var(--line); color:#fff; font-size:1rem;" />
+        </label>
+
+        <button type="submit" class="btn-glow"
+          style="width:100%; padding: 12px; font-weight:700; font-size:1rem; margin-bottom: 12px;">🚀 Sign In to
+          Dashboard</button>
+      </form>
+      <p class="status" data-status style="margin-top: 16px;">Waiting for credentials.</p>
+    </section>
+
+    <!-- Main Dashboard (shown when logged in) -->
+    <div id="adminDashboardContent">
+      <!-- Status Bar -->
+      <div class="status" data-status style="margin-bottom: 20px;">
+        System ready. Manage students, schedule contests, or generate AI questions below.
+      </div>
+
+      <!-- Dynamic Welcome Banner for Coaching / Super Admin -->
+      <div id="coachingWelcomeBanner"
+        style="display: none; margin-bottom: 20px; padding: 18px 22px; border-radius: 12px; background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(6, 95, 70, 0.25)); border: 1px solid rgba(16, 185, 129, 0.4); box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);">
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;">
+          <div>
+            <div
+              style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: #34d399; font-weight: 700;">
+              🏛️ Coaching &amp; College Portal | कोचिंग परीक्षा पोर्टल</div>
+            <h3 style="margin: 6px 0 3px; color: #fff; font-size: 1.35rem;" id="bannerCoachingName">Target Topper
+              Classes</h3>
+            <p class="muted" style="margin: 0; font-size: 0.88rem;">Welcome to your secure exam portal! Upload question
+              banks, share exam links with your students, and review live candidate scores.</p>
+          </div>
+          <button type="button" class="button btn-glow" data-open-publish-modal
+            style="background: #10b981; color: #fff; font-weight: 700; border: none; padding: 10px 20px; display: inline-flex; align-items: center; gap: 8px;">
+            🚀 Publish Exam Now
+          </button>
         </div>
       </div>
-      <nav class="nav">
-        <button type="button" id="btnQuickPublishExam" class="button" style="background:linear-gradient(135deg, #10b981, #059669);border:none;color:#fff;font-weight:700;padding:8px 16px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">🚀 Share Exam Link</button>
-        <a class="button button-primary" href="admin-live.html" style="background:linear-gradient(135deg, #0284c7, #6366f1);border:none;color:#fff;font-weight:700;">📡 Live Invigilator Cockpit</a>
-        <a class="button button-secondary" href="login.html">Student Portal</a>
-        <a class="button button-secondary" href="../../index.html">Home</a>
-        <button type="button" class="button-danger btn-sm" id="adminLogoutBtn">Logout</button>
-      </nav>
-    </header>
 
-    <!-- Global Toast Container -->
-    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+      <!-- Coaching Admin Real-Time Test Credit Usage Widget (Read-Only) -->
+      <section id="instCreditUsageBannerCard" class="card"
+        style="display:none; margin-bottom:20px; padding:18px 22px; border:1px solid rgba(0,242,254,0.28);"></section>
 
-    <main class="shell">
-      <!-- Admin Login Overlay Card (shown if not logged in) -->
-      <section class="card" id="adminLoginCard" style="display: none; max-width: 480px; margin: 40px auto; padding: 32px 28px; border: 1px solid rgba(0,242,254,0.25); box-shadow: 0 10px 40px rgba(0,0,0,0.5);">
-        <div class="hero-shield-badge">🔐 Admin &amp; Coaching Portal | व्यवस्थापक लॉगिन</div>
-        <h2 style="margin: 12px 0 6px;">Sign In to Dashboard</h2>
-        <p class="muted" style="margin-bottom: 20px; font-size: 0.88rem;">
-          Sign in with your <strong>Super Admin</strong> account or your assigned <strong>Coaching / College ID &amp; Password</strong> to access your dashboard.
-          <br><span style="font-size:0.8rem; color:#94a3b8;">(मास्टर एडमिन या अपने कोचिंग के आईडी और पासवर्ड से लॉगिन करें)</span>
-        </p>
-        <form id="adminLoginForm">
-          <label style="display:block; text-align:left; margin-bottom:12px;">
-            <span style="font-weight:700; font-size:0.85rem; color:#f8fafc;">Admin Email or Coaching ID / यूज़रनेम</span>
-            <input name="username" type="text" value="" placeholder="Email ID or Coaching Username" autocomplete="username" required style="width:100%; padding:12px; margin-top:6px; border-radius:8px; background:rgba(15,23,42,0.9); border:1px solid var(--line); color:#fff; font-size:1rem;" />
-          </label>
-          <label style="display:block; text-align:left; margin-bottom:16px;">
-            <span style="font-weight:700; font-size:0.85rem; color:#f8fafc;">Password / पासवर्ड</span>
-            <input name="password" type="password" value="" placeholder="••••••••" autocomplete="current-password" required style="width:100%; padding:12px; margin-top:6px; border-radius:8px; background:rgba(15,23,42,0.9); border:1px solid var(--line); color:#fff; font-size:1rem;" />
-          </label>
-          
-          <button type="submit" class="btn-glow" style="width:100%; padding: 12px; font-weight:700; font-size:1rem; margin-bottom: 12px;">🚀 Sign In to Dashboard</button>
-        </form>
-        <p class="status" data-status style="margin-top: 16px;">Waiting for credentials.</p>
+      <!-- Metric Stats Grid -->
+      <section class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-title">Total Students</span>
+            <span class="stat-icon">👥</span>
+          </div>
+          <div class="stat-value" id="statTotalStudents">0</div>
+          <div class="stat-sub">Registered for proctored exam</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-title">Invites Sent</span>
+            <span class="stat-icon">✉️</span>
+          </div>
+          <div class="stat-value" style="color: #00e676;" id="statInvitesSent">0</div>
+          <div class="stat-sub">Delivered via SMTP Gmail</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-title">Pending / Failed</span>
+            <span class="stat-icon">⏳</span>
+          </div>
+          <div class="stat-value" style="color: #fbbf24;" id="statInvitesPending">0</div>
+          <div class="stat-sub">Ready to dispatch / retry</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-title">Contest Status</span>
+            <span class="stat-icon">🛡️</span>
+          </div>
+          <div class="stat-value" style="font-size: 1.5rem; color: #00f2fe;" id="statContestStatus">Ready</div>
+          <div class="stat-sub" id="statContestSub">AI Proctoring Enabled</div>
+        </div>
       </section>
 
-      <!-- Main Dashboard (shown when logged in) -->
-      <div id="adminDashboardContent">
-        <!-- Status Bar -->
-        <div class="status" data-status style="margin-bottom: 20px;">
-          System ready. Manage students, schedule contests, or generate AI questions below.
-        </div>
+      <!-- Modern Tabs Navigation -->
+      <nav class="admin-tabs-nav" aria-label="Dashboard sections">
+        <button type="button" class="admin-tab-btn" data-admin-tab="inst-overview">
+          📊 Overview &amp; Insights
+        </button>
+        <button type="button" class="admin-tab-btn active" data-admin-tab="questions">
+          📝 Question Bank &amp; Upload
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="inst-exams">
+          📅 Exams Manager &amp; Proctoring
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="inst-academics">
+          🏛️ Academics, Staff &amp; Parents
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="reports">
+          📈 Submissions &amp; Results
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="institutes" id="tabBtnInstitutes"
+          style="display: none;">
+          🏫 Manage Coachings / Institutes
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="students">
+          👥 Students &amp; Bulk Invites
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="schedule">
+          ⏱️ Coding Contest Schedule
+        </button>
+        <button type="button" class="admin-tab-btn" data-admin-tab="inst-settings">
+          💳 Plan, Settings &amp; Support
+        </button>
+        <a href="admin-live.html" class="admin-tab-btn"
+          style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.4);color:#38bdf8;font-weight:700;">
+          <span
+            style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#38bdf8;animation:pulse 1.5s infinite;"></span>
+          📡 Live 1:50 Cockpit
+        </a>
+      </nav>
 
-        <!-- Dynamic Welcome Banner for Coaching / Super Admin -->
-        <div id="coachingWelcomeBanner" style="display: none; margin-bottom: 20px; padding: 18px 22px; border-radius: 12px; background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(6, 95, 70, 0.25)); border: 1px solid rgba(16, 185, 129, 0.4); box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);">
-          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;">
-            <div>
-              <div style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: #34d399; font-weight: 700;">🏛️ Coaching &amp; College Portal | कोचिंग परीक्षा पोर्टल</div>
-              <h3 style="margin: 6px 0 3px; color: #fff; font-size: 1.35rem;" id="bannerCoachingName">Target Topper Classes</h3>
-              <p class="muted" style="margin: 0; font-size: 0.88rem;">Welcome to your secure exam portal! Upload question banks, share exam links with your students, and review live candidate scores.</p>
-            </div>
-            <button type="button" class="button btn-glow" data-open-publish-modal style="background: #10b981; color: #fff; font-weight: 700; border: none; padding: 10px 20px; display: inline-flex; align-items: center; gap: 8px;">
-              🚀 Publish Exam Now
-            </button>
+      <!-- SAAS TAB A: INSTITUTE OVERVIEW & ANALYTICS -->
+      <section class="admin-tab-content" id="tab-inst-overview">
+        <div class="portal-kpi-grid" id="instKpiGrid"></div>
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px;">
+          <div class="card">
+            <h3 style="margin-top:0;">Exam Performance Summary</h3>
+            <div id="instExamPerfChart"></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Top 5 Performers</h3>
+            <div id="instTopPerformers"></div>
+            <h3 style="margin-top:16px;">Students Requiring Attention</h3>
+            <div id="instAttentionList"></div>
           </div>
         </div>
+      </section>
 
-        <!-- Coaching Admin Real-Time Test Credit Usage Widget (Read-Only) -->
-        <section id="instCreditUsageBannerCard" class="card" style="display:none; margin-bottom:20px; padding:18px 22px; border:1px solid rgba(0,242,254,0.28);"></section>
-
-        <!-- Metric Stats Grid -->
-        <section class="stats-grid">
-          <div class="stat-card">
-            <div class="stat-header">
-              <span class="stat-title">Total Students</span>
-              <span class="stat-icon">👥</span>
-            </div>
-            <div class="stat-value" id="statTotalStudents">0</div>
-            <div class="stat-sub">Registered for proctored exam</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-header">
-              <span class="stat-title">Invites Sent</span>
-              <span class="stat-icon">✉️</span>
-            </div>
-            <div class="stat-value" style="color: #00e676;" id="statInvitesSent">0</div>
-            <div class="stat-sub">Delivered via SMTP Gmail</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-header">
-              <span class="stat-title">Pending / Failed</span>
-              <span class="stat-icon">⏳</span>
-            </div>
-            <div class="stat-value" style="color: #fbbf24;" id="statInvitesPending">0</div>
-            <div class="stat-sub">Ready to dispatch / retry</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-header">
-              <span class="stat-title">Contest Status</span>
-              <span class="stat-icon">🛡️</span>
-            </div>
-            <div class="stat-value" style="font-size: 1.5rem; color: #00f2fe;" id="statContestStatus">Ready</div>
-            <div class="stat-sub" id="statContestSub">AI Proctoring Enabled</div>
-          </div>
-        </section>
-
-        <!-- Modern Tabs Navigation -->
-        <nav class="admin-tabs-nav" aria-label="Dashboard sections">
-          <button type="button" class="admin-tab-btn" data-admin-tab="inst-overview">
-            📊 Overview &amp; Insights
-          </button>
-          <button type="button" class="admin-tab-btn active" data-admin-tab="questions">
-            📝 Question Bank &amp; Upload
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="inst-exams">
-            📅 Exams Manager &amp; Proctoring
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="inst-academics">
-            🏛️ Academics, Staff &amp; Parents
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="reports">
-            📈 Submissions &amp; Results
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="institutes" id="tabBtnInstitutes" style="display: none;">
-            🏫 Manage Coachings / Institutes
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="students">
-            👥 Students &amp; Bulk Invites
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="schedule">
-            ⏱️ Coding Contest Schedule
-          </button>
-          <button type="button" class="admin-tab-btn" data-admin-tab="inst-settings">
-            💳 Plan, Settings &amp; Support
-          </button>
-          <a href="admin-live.html" class="admin-tab-btn" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.4);color:#38bdf8;font-weight:700;">
-            <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#38bdf8;animation:pulse 1.5s infinite;"></span>
-            📡 Live 1:50 Cockpit
-          </a>
-        </nav>
-
-        <!-- SAAS TAB A: INSTITUTE OVERVIEW & ANALYTICS -->
-        <section class="admin-tab-content" id="tab-inst-overview">
-          <div class="portal-kpi-grid" id="instKpiGrid"></div>
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px;">
-            <div class="card">
-              <h3 style="margin-top:0;">Exam Performance Summary</h3>
-              <div id="instExamPerfChart"></div>
-            </div>
-            <div class="card">
-              <h3 style="margin-top:0;">Top 5 Performers</h3>
-              <div id="instTopPerformers"></div>
-              <h3 style="margin-top:16px;">Students Requiring Attention</h3>
-              <div id="instAttentionList"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- SAAS TAB B: ACADEMICS, STAFF, INDIVIDUAL STUDENTS & PARENT LINKS -->
-        <section class="admin-tab-content" id="tab-inst-academics">
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 18px;">
-            <div class="card">
-              <h3 style="margin-top:0;">Add Individual Student</h3>
-              <form id="instAddStudentForm" style="display:grid; gap:8px;">
-                <label>Roll No <input name="roll_no" required placeholder="ROLL-2026-01" /></label>
-                <label>Full Name <input name="name" required /></label>
-                <label>Email <input name="email" type="email" required /></label>
-                <label>Phone <input name="phone" /></label>
-                <label>Course <select name="course_id" id="instStuCourseSelect"><option value="">Optional</option></select></label>
-                <label>Batch <select name="batch_id" id="instStuBatchSelect"><option value="">Optional</option></select></label>
-                <button type="submit" class="button">Add Student &amp; Generate PIN</button>
-              </form>
-              <p class="status" id="instAddStuStatus" style="margin-top:8px;"></p>
-            </div>
-
-            <div class="card">
-              <h3 style="margin-top:0;">Courses, Subjects &amp; Batches</h3>
-              <form id="instCourseForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                <input name="name" placeholder="Course Name (e.g. JEE Main)" required />
-                <input name="code" placeholder="Code (JEE26)" required style="max-width:110px;" />
-                <button type="submit" class="button btn-sm">+ Course</button>
-              </form>
-              <form id="instSubjectForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                <input name="name" placeholder="Subject (Physics)" required />
-                <select name="course_id" id="instSubCourseSelect"><option value="">Course</option></select>
-                <button type="submit" class="button btn-sm">+ Subject</button>
-              </form>
-              <form id="instBatchForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-                <input name="name" placeholder="Batch Name (Morning A)" required />
-                <select name="course_id" id="instBatCourseSelect"><option value="">Course</option></select>
-                <button type="submit" class="button btn-sm">+ Batch</button>
-              </form>
-              <div id="instAcademicSummary" class="muted" style="font-size:0.85rem;"></div>
-            </div>
-          </div>
-
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px;">
-            <div class="card">
-              <h3 style="margin-top:0;">Add Teacher / Invigilator / Staff</h3>
-              <form id="instAddStaffForm" style="display:grid; gap:8px; margin-bottom:12px;">
-                <label>Full Name <input name="full_name" required /></label>
-                <label>Email <input name="email" type="email" required /></label>
-                <label>Password <input name="password" type="password" minlength="6" required /></label>
-                <label>Role
-                  <select name="role">
-                    <option value="TEACHER">Teacher</option>
-                    <option value="INVIGILATOR">Invigilator</option>
-                    <option value="INSTITUTE_ADMIN">Institute Co-Admin</option>
-                  </select>
-                </label>
-                <button type="submit" class="button">Create Staff Account</button>
-              </form>
-              <div id="instStaffTableWrap" class="muted" style="font-size:0.85rem;"></div>
-            </div>
-
-            <div class="card">
-              <h3 style="margin-top:0;">Assign Teacher to Class / Batch</h3>
-              <form id="instTeacherAssignForm" style="display:grid; gap:8px; margin-bottom:14px;">
-                <label>Teacher <select name="user_id" id="instTaTeacherSelect" required></select></label>
-                <label>Course <select name="course_id" id="instTaCourseSelect"><option value="">Any Course</option></select></label>
-                <label>Subject <select name="subject_id" id="instTaSubjectSelect"><option value="">Any Subject</option></select></label>
-                <label>Batch <select name="batch_id" id="instTaBatchSelect"><option value="">Any Batch</option></select></label>
-                <button type="submit" class="button btn-sm">Assign Teacher</button>
-              </form>
-              <div id="instTaList" class="muted" style="font-size:0.85rem;"></div>
-
-              <h3 style="margin-top:18px;">Link Parent Account to Student</h3>
-              <form id="instParentLinkForm" style="display:grid; gap:8px;">
-                <label>Parent Name <input name="parent_name" required /></label>
-                <label>Parent Email <input name="parent_email" type="email" required /></label>
-                <label>Initial Password <input name="parent_password" type="password" minlength="6" required /></label>
-                <label>Student <select name="student_id" id="instParentStudentSelect" required></select></label>
-                <button type="submit" class="button-secondary btn-sm">Create &amp; Link Parent</button>
-              </form>
-              <div id="instParentLinksList" class="muted" style="font-size:0.82rem; margin-top:8px;"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- SAAS TAB C: COMPLETE EXAMS MANAGER & PROCTORING -->
-        <section class="admin-tab-content" id="tab-inst-exams">
-          <div class="card" style="margin-bottom:18px;">
-            <h3 style="margin-top:0;">Create &amp; Configure Examination</h3>
-            <form id="instExamManageForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px;">
-              <label>Title <input name="title" required placeholder="Mid-Term Assessment" /></label>
-              <label>Mode <select name="exam_mode"><option value="MCQ">MCQ</option><option value="CODING">CODING</option><option value="MIXED">MIXED</option></select></label>
-              <label>Type <select name="exam_type"><option value="SCHEDULED">Scheduled</option><option value="PRACTICE">Practice</option><option value="MOCK">Mock Test</option></select></label>
-              <label>Duration (mins) <input name="duration_minutes" type="number" min="1" value="60" /></label>
-              <label>Passing Marks <input name="passing_marks" type="number" step="0.5" value="20" /></label>
-              <label>Negative Marking <input name="negative_marking" type="number" step="0.25" value="0" /></label>
-              <label>Max Attempts <input name="max_attempts" type="number" min="1" value="1" /></label>
-              <label>Solve Any N Qs (Optional) <input name="max_attempt_questions" type="number" min="1" placeholder="e.g. 50 of 100 (blank = all)" /></label>
-              <label>Status <select name="status"><option value="LIVE">LIVE</option><option value="SCHEDULED">SCHEDULED</option><option value="DRAFT">DRAFT</option></select></label>
-              <label>Batch Assignment <select name="batch_id" id="instExBatchSelect"><option value="">All Students (Open)</option></select></label>
-              <label>Assign Invigilator <select name="invigilator_user_id" id="instExInvigSelect"><option value="">Optional</option></select></label>
-              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_questions" style="width:auto;" /> Randomize Questions</label>
-              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_options" style="width:auto;" /> Randomize Options</label>
-              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_webcam" checked style="width:auto;" /> Webcam Proctoring</label>
-              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_fullscreen" checked style="width:auto;" /> Fullscreen Lockdown</label>
-              <div style="grid-column: 1 / -1; display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:rgba(2,6,23,0.45); padding:8px 12px; border-radius:8px; border:1px solid var(--line);">
-                <span style="font-size:0.78rem; color:var(--muted); font-weight:700;">Quick Mode:</span>
-                <button type="button" class="button-secondary btn-sm" id="instPresetNormalBtn">🟢 Normal Mode (Mobile + PC)</button>
-                <button type="button" class="button-secondary btn-sm" id="instPresetStrictBtn" style="border-color:rgba(251,191,36,0.45); color:#fbbf24;">🔒 Strict Mode Exam (SEB + No Mobile)</button>
-              </div>
-              <label style="display:flex; align-items:center; gap:6px; color:#fbbf24;"><input type="checkbox" name="strict_safe_browser" id="instStrictSebChk" style="width:auto;" /> 🔒 Strict Mode (Safe Browser Compulsory)</label>
-              <label style="display:flex; align-items:center; gap:6px; color:#f87171;"><input type="checkbox" name="block_mobile" id="instBlockMobileChk" style="width:auto;" /> 🚫📱 Block Mobile (Desktop/Laptop Only)</label>
-              <div style="grid-column: 1 / -1;"><button type="submit" class="button">Save &amp; Schedule Exam</button></div>
+      <!-- SAAS TAB B: ACADEMICS, STAFF, INDIVIDUAL STUDENTS & PARENT LINKS -->
+      <section class="admin-tab-content" id="tab-inst-academics">
+        <div class="grid"
+          style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 18px;">
+          <div class="card">
+            <h3 style="margin-top:0;">Add Individual Student</h3>
+            <form id="instAddStudentForm" style="display:grid; gap:8px;">
+              <label>Roll No <input name="roll_no" required placeholder="ROLL-2026-01" /></label>
+              <label>Full Name <input name="name" required /></label>
+              <label>Email <input name="email" type="email" required /></label>
+              <label>Phone <input name="phone" /></label>
+              <label>Course <select name="course_id" id="instStuCourseSelect">
+                  <option value="">Optional</option>
+                </select></label>
+              <label>Batch <select name="batch_id" id="instStuBatchSelect">
+                  <option value="">Optional</option>
+                </select></label>
+              <button type="submit" class="button">Add Student &amp; Generate PIN</button>
             </form>
+            <p class="status" id="instAddStuStatus" style="margin-top:8px;"></p>
           </div>
-          <div class="portal-table-wrap">
-            <table class="portal-table">
-              <thead><tr><th>Title</th><th>Type / Mode</th><th>Config</th><th>Status</th><th>Results</th><th>Actions</th></tr></thead>
-              <tbody id="instExamsTableBody"></tbody>
-            </table>
+
+          <div class="card">
+            <h3 style="margin-top:0;">Courses, Subjects &amp; Batches</h3>
+            <form id="instCourseForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <input name="name" placeholder="Course Name (e.g. JEE Main)" required />
+              <input name="code" placeholder="Code (JEE26)" required style="max-width:110px;" />
+              <button type="submit" class="button btn-sm">+ Course</button>
+            </form>
+            <form id="instSubjectForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <input name="name" placeholder="Subject (Physics)" required />
+              <select name="course_id" id="instSubCourseSelect">
+                <option value="">Course</option>
+              </select>
+              <button type="submit" class="button btn-sm">+ Subject</button>
+            </form>
+            <form id="instBatchForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+              <input name="name" placeholder="Batch Name (Morning A)" required />
+              <select name="course_id" id="instBatCourseSelect">
+                <option value="">Course</option>
+              </select>
+              <button type="submit" class="button btn-sm">+ Batch</button>
+            </form>
+            <div id="instAcademicSummary" class="muted" style="font-size:0.85rem;"></div>
           </div>
-          <div id="instExamAnalyticsBox" class="card" style="margin-top:16px; display:none;"></div>
-        </section>
+        </div>
 
-        <!-- SAAS TAB D: SUBSCRIPTION, BRANDING SETTINGS & SUPPORT -->
-        <section class="admin-tab-content" id="tab-inst-settings">
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px;">
-            <div class="card">
-              <h3 style="margin-top:0;">Institute Branding &amp; Policy Settings</h3>
-              <form id="instSettingsForm" style="display:grid; gap:10px;">
-                <label>Result Release Policy
-                  <select name="result_release_policy" id="instSetPolicy">
-                    <option value="IMMEDIATE">Immediate</option>
-                    <option value="MANUAL">Manual Admin Release</option>
-                    <option value="SCHEDULED">After Exam Window</option>
-                  </select>
-                </label>
-                <label>Evidence Retention (days) <input name="evidence_retention_days" id="instSetRetention" type="number" min="7" value="90" /></label>
-                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="enable_parent_portal" id="instSetParentPortal" style="width:auto;" /> Enable Optional Parent Portal</label>
-                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="allow_teacher_result_publish" id="instSetTeacherPub" style="width:auto;" /> Allow Teachers to Publish Results</label>
-                <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" name="allow_ai_debugger_in_exam" id="instSetAiDebug" style="width:auto;" /> Allow AI Debugger in Coding Exam</label>
-                <button type="submit" class="button">Save Settings</button>
-              </form>
-            </div>
-
-            <div class="card">
-              <h3 style="margin-top:0;">Current Plan &amp; Support Ticket</h3>
-              <div id="instSubscriptionBox" class="muted" style="margin-bottom:16px;">Loading plan details...</div>
-              <form id="instSupportTicketForm" style="display:grid; gap:8px;">
-                <label>Category
-                  <select name="category"><option value="SUPPORT">General Support</option><option value="BUG">Bug Report</option><option value="FEATURE">Feature Request</option></select>
-                </label>
-                <label>Subject <input name="subject" required /></label>
-                <label>Description <textarea name="description" rows="2" required></textarea></label>
-                <button type="submit" class="button-secondary btn-sm">Submit Support Ticket</button>
-              </form>
-              <div id="instSupportTicketList" class="muted" style="margin-top:10px; font-size:0.82rem;"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 1: STUDENTS & BULK INVITES -->
-        <section class="admin-tab-content" id="tab-students">
-          <div class="grid">
-            <!-- Left / Top: Upload Card -->
-            <div class="card" style="grid-column: span 2;">
-              <h2>Upload Students & Auto-Send Invites</h2>
-              <p class="muted">Upload your student list in Excel (.xlsx, .xls) or CSV format. Headers like <code>Name</code> and <code>Email</code> (and optional <code>Roll No</code>) are automatically recognized.</p>
-
-              <form id="csvUploadForm">
-                <div class="dropzone-container" id="dropzoneBox">
-                  <div class="dropzone-icon">📊</div>
-                  <div class="dropzone-title">Drag & Drop Excel or CSV file here</div>
-                  <div class="dropzone-desc">Supports Excel spreadsheets from colleges, Google Sheets exports, or CSV lists.</div>
-                  <div class="dropzone-chips">
-                    <span class="format-chip">.XLSX</span>
-                    <span class="format-chip">.XLS</span>
-                    <span class="format-chip">.CSV</span>
-                  </div>
-                  <input id="studentsCsv" type="file" accept=".csv,.xlsx,.xlsm,.xls" style="display: none;" />
-                  <div id="fileSelectedBox" class="file-selected-box">
-                    <span style="font-size: 1.4rem;">📄</span>
-                    <div style="flex: 1;">
-                      <strong id="fileSelectedName">No file selected</strong>
-                      <div class="muted" id="fileSelectedSize" style="font-size: 0.75rem;">-</div>
-                    </div>
-                    <button type="button" id="removeFileBtn" class="button-secondary btn-sm" style="min-height: 28px;">Change</button>
-                  </div>
-                </div>
-
-                <label class="check-row" style="background: rgba(0, 242, 254, 0.05); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(0, 242, 254, 0.2);">
-                  <input id="sendInvitesOnUpload" type="checkbox" checked />
-                  <span><strong>Automatically send invite emails immediately after import</strong> <span class="muted">(Emails sent with secure one-time exam link)</span></span>
-                </label>
-
-                <label class="check-row" style="background: rgba(245, 158, 11, 0.08); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.35);">
-                  <input id="sendInvitesStrictMode" type="checkbox" />
-                  <span><strong style="color:#fbbf24;">🔒 Strict Mode Exam Link (SEB Compulsory + Mobile Blocked)</strong> <span class="muted">(Leave unchecked for Normal Mode where Mobile &amp; PC both work with all proctoring features)</span></span>
-                </label>
-
-                <div class="actions" style="margin-top: 12px;">
-                  <button type="submit" id="uploadSubmitBtn">
-                    🚀 Upload &amp; Send Invites
-                  </button>
-                  <button type="button" class="button-secondary" data-send-invites>
-                    ✉️ Send Invites to Pending Students
-                  </button>
-                  <button type="button" class="button-secondary" id="resendAllInvitesBtn">
-                    🔄 Resend to All Students
-                  </button>
-                  <button type="button" class="button-secondary" data-generate-pins>
-                    🔑 Generate PINs
-                  </button>
-                </div>
-              </form>
-
-              <div class="result-list" data-import-result></div>
-              <div class="result-list" data-invite-result></div>
-            </div>
-
-            <!-- Right: Delivery Test Card -->
-            <div class="card">
-              <h2>Quick Email Delivery Test</h2>
-              <p class="muted">Verify your SMTP server by sending a quick test invitation to any email address.</p>
-              <div style="display: grid; gap: 14px;">
-                <label>
-                  Recipient Email
-                  <input type="email" data-test-email-address placeholder="example@gmail.com" autocomplete="email" required />
-                </label>
-                <button type="button" class="button-secondary" data-send-test-email id="btnSendTestEmail">
-                  Send Delivery Test
-                </button>
-              </div>
-              <div style="margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line);">
-                <div class="eyebrow">SMTP Config Status</div>
-                <div style="font-size: 0.85rem; color: #94a3b8; display: grid; gap: 6px;">
-                  <div>Server: <strong style="color: #fff;">smtp.gmail.com:465 (SSL)</strong></div>
-                  <div>Sender: <strong style="color: #fff;">ExamGuard AI</strong></div>
-                  <div>Status: <span style="color: #00e676; font-weight: 700;">● Authenticated &amp; Ready</span></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Full Width: Live Students Table -->
-            <div class="card wide-card">
-              <div class="panel-head" style="margin-bottom: 16px;">
-                <div>
-                  <h2>Student Directory &amp; Invite Status</h2>
-                  <p class="muted">Live status of all uploaded candidates. Track who received an invite, view PINs, or copy direct exam access links.</p>
-                </div>
-                <button type="button" class="button-secondary btn-sm" id="btnRefreshStudents">
-                  🔄 Refresh List
-                </button>
-              </div>
-
-              <!-- Search & Filter Toolbar -->
-              <div class="table-toolbar">
-                <div class="search-box-wrapper">
-                  <span class="search-box-icon">🔍</span>
-                  <input type="text" id="studentSearchInput" placeholder="Search by name, email, or roll no..." />
-                </div>
-                <div class="filter-group">
-                  <button type="button" class="filter-btn active" data-filter="all">All (<span id="countFilterAll">0</span>)</button>
-                  <button type="button" class="filter-btn" data-filter="sent">Sent (<span id="countFilterSent">0</span>)</button>
-                  <button type="button" class="filter-btn" data-filter="pending">Pending (<span id="countFilterPending">0</span>)</button>
-                  <button type="button" class="filter-btn" data-filter="failed">Failed (<span id="countFilterFailed">0</span>)</button>
-                </div>
-              </div>
-
-              <!-- Students Table -->
-              <div class="table-responsive">
-                <table class="modern-table">
-                  <thead>
-                    <tr>
-                      <th>Roll No</th>
-                      <th>Candidate Name</th>
-                      <th>Email Address</th>
-                      <th>Invite Status</th>
-                      <th>Sent At</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="studentsTableBody">
-                    <tr>
-                      <td colspan="6" style="text-align: center; color: var(--muted); padding: 32px;">
-                        No students imported yet. Upload an Excel or CSV file above.
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 2: CONTEST SCHEDULE -->
-        <section class="admin-tab-content" id="tab-schedule">
-          <div class="card" style="max-width: 680px; margin: 0 auto;">
-            <h2>Contest Schedule &amp; Publication</h2>
-            <p class="muted">Set the scheduled window for students to take the exam. The exam lock automatically enforces this timeframe.</p>
-            <form id="contestScheduleForm">
-              <label>
-                Contest Title
-                <input id="contestTitle" name="title" type="text" placeholder="e.g. Full Stack Engineering Online Assessment" required />
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px;">
+          <div class="card">
+            <h3 style="margin-top:0;">Add Teacher / Invigilator / Staff</h3>
+            <form id="instAddStaffForm" style="display:grid; gap:8px; margin-bottom:12px;">
+              <label>Full Name <input name="full_name" required /></label>
+              <label>Email <input name="email" type="email" required /></label>
+              <label>Password <input name="password" type="password" minlength="6" required /></label>
+              <label>Role
+                <select name="role">
+                  <option value="TEACHER">Teacher</option>
+                  <option value="INVIGILATOR">Invigilator</option>
+                  <option value="INSTITUTE_ADMIN">Institute Co-Admin</option>
+                </select>
               </label>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-                <label>
-                  Start Time
-                  <input id="contestStartTime" name="start_time" type="datetime-local" required />
-                </label>
-                <label>
-                  End Time
-                  <input id="contestEndTime" name="end_time" type="datetime-local" required />
-                </label>
-              </div>
-              <label class="check-row" style="background: rgba(15, 23, 42, 0.6); padding: 12px 16px; border-radius: 8px; border: 1px solid var(--line);">
-                <input id="contestPublished" type="checkbox" checked />
-                <span><strong>Publish contest immediately</strong> (Students can enter after start time)</span>
-              </label>
-              <button type="submit" class="btn-glow">Save Contest Schedule</button>
+              <button type="submit" class="button">Create Staff Account</button>
             </form>
-            <div class="result-list" data-schedule-summary></div>
+            <div id="instStaffTableWrap" class="muted" style="font-size:0.85rem;"></div>
           </div>
-        </section>
 
-        <!-- TAB 3: QUESTION BANK & EXAM STUDIO -->
-        <section class="admin-tab-content active" id="tab-questions">
-          <div class="card wide-card">
-            <h2>Question Bank &amp; Coaching Exam Studio</h2>
-            <p class="muted">Add questions via Excel/CSV, Paper Paste, AI generator, or create branded exams with anti-cheating watermarks.</p>
-
-            <section class="ai-generator-panel">
-              <div class="eyebrow">Gemini AI Engine</div>
-              <h3>Generate Questions with AI</h3>
-              <form id="aiQuestionForm" class="ai-generator-form">
-                <label>
-                  Topic
-                  <input id="aiTopic" name="topic" type="text" placeholder="e.g. Binary Search, Dynamic Programming, Strings" required />
-                </label>
-                <label>
-                  Difficulty
-                  <select id="aiDifficulty" name="difficulty" required>
-                    <option value="Easy">Easy</option>
-                    <option value="Medium" selected>Medium</option>
-                    <option value="Hard">Hard</option>
-                  </select>
-                </label>
-                <label>
-                  Count
-                  <input id="aiQuestionCount" name="count" type="number" min="1" max="10" value="3" required />
-                </label>
-                <button type="submit" id="btnGenerateAi">✨ Generate with AI</button>
-              </form>
-              <div class="actions ai-generator-actions">
-                <button type="button" class="button-secondary" data-add-all-ai-questions hidden>Add All Generated</button>
-              </div>
-              <div class="ai-question-list" data-ai-question-results></div>
-            </section>
-
-            <section class="problem-bank-panel">
-              <div class="panel-head">
-                <h3>Problems in Contest Bank</h3>
-                <div class="actions compact-actions">
-                  <button type="button" class="button-secondary" data-add-problem>+ Add Question</button>
-                  <button type="button" class="button-danger btn-sm" data-remove-problem>Remove Question</button>
-                </div>
-              </div>
-              <div class="problem-bank-list" data-problem-bank></div>
-            </section>
-
-            <form id="codingProblemForm">
-              <div class="problem-form-grid">
-                <label>
-                  Problem Title
-                  <input id="problemTitle" name="title" type="text" required />
-                </label>
-                <label>
-                  Statement
-                  <textarea id="problemStatement" name="statement" rows="4" required></textarea>
-                </label>
-                <label>
-                  Input Format
-                  <textarea id="problemInputFormat" name="input_format" rows="3" required></textarea>
-                </label>
-                <label>
-                  Output Format
-                  <textarea id="problemOutputFormat" name="output_format" rows="3" required></textarea>
-                </label>
-                <label>
-                  Constraints
-                  <textarea id="problemConstraints" name="constraints" rows="3" required></textarea>
-                </label>
-              </div>
-
-              <fieldset class="language-picker" style="background: rgba(15, 23, 42, 0.5); padding: 16px; border-radius: 8px; border: 1px solid var(--line); margin: 16px 0;">
-                <legend style="color: var(--accent); font-weight: 700; padding: 0 8px;">Enabled Languages</legend>
-                <div style="display: flex; gap: 24px; flex-wrap: wrap;">
-                  <label class="check-row">
-                    <input id="enablePython" type="checkbox" checked />
-                    Python 3
-                  </label>
-                  <label class="check-row">
-                    <input id="enableCpp" type="checkbox" checked />
-                    C++ 17
-                  </label>
-                  <label class="check-row">
-                    <input id="enableJava" type="checkbox" checked />
-                    Java 17
-                  </label>
-                </div>
-              </fieldset>
-
-              <div class="starter-grid">
-                <label data-language-field="python">
-                  Python Starter Code
-                  <textarea id="starterPython" name="starter_code_python" rows="7"></textarea>
-                </label>
-                <label data-language-field="cpp">
-                  C++ Starter Code
-                  <textarea id="starterCpp" name="starter_code_cpp" rows="7"></textarea>
-                </label>
-                <label data-language-field="java">
-                  Java Starter Code
-                  <textarea id="starterJava" name="starter_code_java" rows="7"></textarea>
-                </label>
-              </div>
-
-              <div class="panel-head" style="margin: 20px 0 10px;">
-                <h3>Test Cases (10 required per problem)</h3>
-                <span class="muted" style="font-size: 0.8rem;">Cases marked "Visible sample" will be shown to candidate</span>
-              </div>
-              <div class="test-case-list" data-test-cases></div>
-
-              <div class="actions">
-                <button type="submit" class="btn-glow">Save Coding Questions</button>
-              </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Assign Teacher to Class / Batch</h3>
+            <form id="instTeacherAssignForm" style="display:grid; gap:8px; margin-bottom:14px;">
+              <label>Teacher <select name="user_id" id="instTaTeacherSelect" required></select></label>
+              <label>Course <select name="course_id" id="instTaCourseSelect">
+                  <option value="">Any Course</option>
+                </select></label>
+              <label>Subject <select name="subject_id" id="instTaSubjectSelect">
+                  <option value="">Any Subject</option>
+                </select></label>
+              <label>Batch <select name="batch_id" id="instTaBatchSelect">
+                  <option value="">Any Batch</option>
+                </select></label>
+              <button type="submit" class="button btn-sm">Assign Teacher</button>
             </form>
-            <div class="result-list" data-problem-summary></div>
+            <div id="instTaList" class="muted" style="font-size:0.85rem;"></div>
 
-            <!-- OBJECTIVE & MCQ QUESTION BANK -->
-            <section class="mcq-admin-panel" style="margin-top:40px;border-top:1px solid var(--line);padding-top:30px;">
-              <div class="panel-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px;">
-                <div>
-                  <div class="hero-shield-badge">📝 Objective (MCQ) Assessment Studio</div>
-                  <h3 style="font-size:1.3rem;margin:8px 0 4px;">Question Bank &amp; Coaching Publishing</h3>
-                  <p class="muted">Add questions via Excel/CSV, Paper Paste, AI generator, or create branded exams with anti-cheating watermarks.</p>
-                </div>
-                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-                  <button type="button" id="btnOpenPublishModal" class="btn-glow" style="padding:10px 22px;font-size:0.9rem;display:inline-flex;align-items:center;gap:8px;">
-                    🚀 Publish Exam for Coaching
-                  </button>
-                  <button type="button" id="btnClearAllMcqs" class="button-danger btn-sm" style="padding:8px 14px;">
-                    🗑️ Clear All MCQs
-                  </button>
-                </div>
-              </div>
-
-              <!-- Question Addition Mode Navigation Tabs -->
-              <nav class="mcq-studio-nav" aria-label="Question import modes">
-                <button type="button" class="mcq-subtab-btn active" data-mcq-tab="upload">
-                  📁 Excel / CSV Bulk Upload
-                </button>
-                <button type="button" class="mcq-subtab-btn" data-mcq-tab="paste">
-                  📋 Quick Paper Paste
-                </button>
-                <button type="button" class="mcq-subtab-btn" data-mcq-tab="ai">
-                  ✨ AI Bulk Generator
-                </button>
-                <button type="button" class="mcq-subtab-btn" data-mcq-tab="single">
-                  ➕ Single Question Add
-                </button>
-              </nav>
-
-              <!-- TAB 1: EXCEL / CSV BULK UPLOAD -->
-              <div class="mcq-import-view" id="mcqViewUpload">
-                <div class="dropzone-container" id="mcqDropzoneBox" style="cursor:pointer;">
-                  <div class="dropzone-icon">📊</div>
-                  <div class="dropzone-title">Upload Questions Spreadsheet (.xlsx, .xls, .csv)</div>
-                  <div class="dropzone-desc">Drag & drop your question sheet here, or click to browse. Easily upload 50–500 questions in 1 second.</div>
-                  <div class="dropzone-chips">
-                    <span class="format-chip">.XLSX</span>
-                    <span class="format-chip">.XLS</span>
-                    <span class="format-chip">.CSV</span>
-                  </div>
-                  <input id="mcqSheetInput" type="file" accept=".xlsx,.xls,.csv" style="display:none;" />
-                  <div id="mcqFileSelectedBox" class="file-selected-box" style="display:none;">
-                    <span style="font-size:1.4rem;">📄</span>
-                    <div style="flex:1;">
-                      <strong id="mcqFileSelectedName">No file chosen</strong>
-                      <div class="muted" id="mcqFileSelectedSize" style="font-size:0.75rem;">-</div>
-                    </div>
-                    <button type="button" id="removeMcqFileBtn" class="button-secondary btn-sm" style="min-height:28px;">Change</button>
-                  </div>
-                </div>
-
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;flex-wrap:wrap;gap:12px;">
-                  <button type="button" id="btnUploadMcqSheet" class="btn-glow" style="padding:12px 24px;">
-                    🚀 Upload &amp; Import Questions
-                  </button>
-                  <div class="template-download-strip" style="border:none;padding:0;margin:0;">
-                    <span>Need sample format?</span>
-                    <button type="button" data-download-mcq-template="xlsx" class="button button-secondary btn-sm">
-                      ⬇️ Template (.xlsx)
-                    </button>
-                    <button type="button" data-download-mcq-template="csv" class="button button-secondary btn-sm">
-                      ⬇️ Template (.csv)
-                    </button>
-                  </div>
-                </div>
-                <div id="mcqUploadStatus" style="margin-top:12px;font-size:0.85rem;"></div>
-              </div>
-
-              <!-- TAB 2: QUICK PAPER PASTE -->
-              <div class="mcq-import-view" id="mcqViewPaste" style="display:none;">
-                <p class="muted" style="margin-top:0;font-size:0.85rem;line-height:1.5;">
-                  Copy &amp; paste question sets directly from Word, Notepad, or PDF. Format each question with choices <code>A) B) C) D)</code> and <code>Answer: A</code> (or <code>Ans: B</code>).
-                </p>
-                <textarea id="mcqPasteText" rows="9" style="width:100%;background:#090d16;border:1px solid var(--line);border-radius:8px;padding:14px;color:#fff;font-family:'JetBrains Mono',monospace;font-size:0.82rem;line-height:1.5;" placeholder="1. What is the capital of France?&#10;A) Berlin&#10;B) Madrid&#10;C) Paris&#10;D) Rome&#10;Answer: C&#10;&#10;2. Which data structure follows LIFO?&#10;A. Queue&#10;B. Stack&#10;C. Array&#10;D. Tree&#10;Ans: B"></textarea>
-                
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;flex-wrap:wrap;gap:12px;">
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <span id="mcqPasteDetectedCount" style="padding:4px 10px;border-radius:999px;background:rgba(0,242,254,0.15);border:1px solid rgba(0,242,254,0.4);color:var(--accent);font-size:0.75rem;font-weight:700;">
-                      0 Questions Detected
-                    </span>
-                  </div>
-                  <button type="button" id="btnParsePasteMcq" class="btn-glow" style="padding:10px 24px;">
-                    ⚡ Parse &amp; Add All Questions
-                  </button>
-                </div>
-              </div>
-
-              <!-- TAB 3: AI BULK GENERATOR -->
-              <div class="mcq-import-view" id="mcqViewAi" style="display:none;">
-                <p class="muted" style="margin-top:0;font-size:0.85rem;">
-                  Generate complete multiple-choice question papers instantly on any academic or technical topic using AI.
-                </p>
-                <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:14px;margin-bottom:16px;">
-                  <label>
-                    Topic / Subject
-                    <input id="aiMcqTopic" type="text" placeholder="e.g. Operating Systems, Physics Kinematics, Python OOP" required />
-                  </label>
-                  <label>
-                    Number of Questions
-                    <select id="aiMcqCount" style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
-                      <option value="5" selected>5 Questions</option>
-                      <option value="10">10 Questions</option>
-                      <option value="15">15 Questions</option>
-                      <option value="20">20 Questions</option>
-                      <option value="30">30 Questions</option>
-                    </select>
-                  </label>
-                  <label>
-                    Difficulty
-                    <select id="aiMcqDifficulty" style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
-                      <option value="Easy">Easy</option>
-                      <option value="Medium" selected>Medium</option>
-                      <option value="Hard">Hard</option>
-                    </select>
-                  </label>
-                </div>
-
-                <button type="button" id="btnGenerateAiMcqs" class="btn-glow" style="padding:12px 24px;">
-                  ✨ Generate &amp; Save MCQs
-                </button>
-                <div id="aiMcqStatus" style="margin-top:12px;font-size:0.85rem;"></div>
-              </div>
-
-              <!-- TAB 4: SINGLE QUESTION ADD (Existing Manual Form) -->
-              <div class="mcq-import-view" id="mcqViewSingle" style="display:none;">
-                <form id="createMcqForm" style="padding:0;background:none;border:none;margin:0;">
-                  <label>
-                    Question Statement
-                    <textarea id="mcqQuestionText" name="question_text" rows="3" placeholder="e.g. Which data structure uses LIFO (Last In First Out) principle?" required></textarea>
-                  </label>
-
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0;">
-                    <label>
-                      Option A
-                      <input id="mcqOptA" name="option_a" type="text" placeholder="e.g. Queue" required />
-                    </label>
-                    <label>
-                      Option B
-                      <input id="mcqOptB" name="option_b" type="text" placeholder="e.g. Stack" required />
-                    </label>
-                    <label>
-                      Option C
-                      <input id="mcqOptC" name="option_c" type="text" placeholder="e.g. Binary Tree" required />
-                    </label>
-                    <label>
-                      Option D
-                      <input id="mcqOptD" name="option_d" type="text" placeholder="e.g. Linked List" required />
-                    </label>
-                  </div>
-
-                  <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
-                    <label style="flex:1;min-width:200px;">
-                      Correct Answer
-                      <select id="mcqCorrectOption" name="correct_option" required style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
-                        <option value="A">Option A</option>
-                        <option value="B" selected>Option B</option>
-                        <option value="C">Option C</option>
-                        <option value="D">Option D</option>
-                      </select>
-                    </label>
-                    <button type="submit" class="btn-glow" style="margin-top:22px;padding:12px 24px;">
-                      ➕ Save MCQ Question
-                    </button>
-                  </div>
-                </form>
-              </div>
-
-              <!-- List of Current MCQs in Bank -->
-              <div style="display:flex;justify-content:space-between;align-items:center;margin:24px 0 12px;">
-                <h4 style="margin:0;font-size:1.1rem;color:#fff;">
-                  Active Questions in Bank (<span id="adminMcqCount">0</span>)
-                </h4>
-                <button type="button" id="btnRefreshMcqList" class="button-secondary btn-sm">
-                  🔄 Refresh List
-                </button>
-              </div>
-              <div id="adminMcqList" class="mcq-admin-list" style="display:grid;gap:12px;"></div>
-            </section>
+            <h3 style="margin-top:18px;">Link Parent Account to Student</h3>
+            <form id="instParentLinkForm" style="display:grid; gap:8px;">
+              <label>Parent Name <input name="parent_name" required /></label>
+              <label>Parent Email <input name="parent_email" type="email" required /></label>
+              <label>Initial Password <input name="parent_password" type="password" minlength="6" required /></label>
+              <label>Student <select name="student_id" id="instParentStudentSelect" required></select></label>
+              <button type="submit" class="button-secondary btn-sm">Create &amp; Link Parent</button>
+            </form>
+            <div id="instParentLinksList" class="muted" style="font-size:0.82rem; margin-top:8px;"></div>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <!-- PUBLISH COACHING EXAM MODAL -->
-        <div id="publishExamModal" class="modal-backdrop" style="display:none;position:fixed;inset:0;z-index:99999;background:rgba(5,9,18,0.92);align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(20px);">
-          <section class="modal exam-hero-card" style="max-width:560px;width:100%;border:1px solid rgba(0,242,254,0.3);box-shadow:0 0 50px rgba(0,242,254,0.2);padding:32px 28px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
-              <div class="hero-shield-badge">🚀 Publish &amp; Share Exam</div>
-              <button type="button" id="closePublishModal" style="background:none;border:none;color:#94a3b8;font-size:22px;cursor:pointer;">✕</button>
+      <!-- SAAS TAB C: COMPLETE EXAMS MANAGER & PROCTORING -->
+      <section class="admin-tab-content" id="tab-inst-exams">
+        <div class="card" style="margin-bottom:18px;">
+          <h3 style="margin-top:0;">Create &amp; Configure Examination</h3>
+          <form id="instExamManageForm" class="grid"
+            style="grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px;">
+            <label>Title <input name="title" required placeholder="Mid-Term Assessment" /></label>
+            <label>Mode <select name="exam_mode">
+                <option value="MCQ">MCQ</option>
+                <option value="CODING">CODING</option>
+                <option value="MIXED">MIXED</option>
+              </select></label>
+            <label>Type <select name="exam_type">
+                <option value="SCHEDULED">Scheduled</option>
+                <option value="PRACTICE">Practice</option>
+                <option value="MOCK">Mock Test</option>
+              </select></label>
+            <label>Duration (mins) <input name="duration_minutes" type="number" min="1" value="60" /></label>
+            <label>Start Window (Optional) <input name="starts_at" type="datetime-local" /></label>
+            <label>End / Last Time (Optional) <input name="ends_at" type="datetime-local" /></label>
+            <label>Passing Marks <input name="passing_marks" type="number" step="0.5" value="20" /></label>
+            <label>Negative Marking <input name="negative_marking" type="number" step="0.25" value="0" /></label>
+            <label>Max Attempts <input name="max_attempts" type="number" min="1" value="1" /></label>
+            <label>Solve Any N Qs (Optional) <input name="max_attempt_questions" type="number" min="1"
+                placeholder="e.g. 50 of 100 (blank = all)" /></label>
+            <label>Status <select name="status">
+                <option value="LIVE">LIVE</option>
+                <option value="SCHEDULED">SCHEDULED</option>
+                <option value="DRAFT">DRAFT</option>
+              </select></label>
+            <label>Batch Assignment <select name="batch_id" id="instExBatchSelect">
+                <option value="">All Students (Open)</option>
+              </select></label>
+            <label>Assign Invigilator <select name="invigilator_user_id" id="instExInvigSelect">
+                <option value="">Optional</option>
+              </select></label>
+            <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_questions"
+                style="width:auto;" /> Randomize Questions</label>
+            <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="randomize_options"
+                style="width:auto;" /> Randomize Options</label>
+            <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_webcam"
+                checked style="width:auto;" /> Webcam Proctoring</label>
+            <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" name="proctor_fullscreen"
+                checked style="width:auto;" /> Fullscreen Lockdown</label>
+            <div
+              style="grid-column: 1 / -1; display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:rgba(2,6,23,0.45); padding:8px 12px; border-radius:8px; border:1px solid var(--line);">
+              <span style="font-size:0.78rem; color:var(--muted); font-weight:700;">Quick Mode:</span>
+              <button type="button" class="button-secondary btn-sm" id="instPresetNormalBtn">🟢 Normal Mode (Mobile +
+                PC)</button>
+              <button type="button" class="button-secondary btn-sm" id="instPresetStrictBtn"
+                style="border-color:rgba(251,191,36,0.45); color:#fbbf24;">🔒 Strict Mode Exam (SEB + No
+                Mobile)</button>
             </div>
-            <h2 class="gradient-title" style="font-size:1.7rem;margin:0 0 8px;">Create Coaching Exam URL</h2>
-            <p class="muted" style="font-size:0.85rem;margin-bottom:20px;">
-              Generate a shareable proctored exam link for your students with automated self-registration and anti-cheating watermarks.
+            <label style="display:flex; align-items:center; gap:6px; color:#fbbf24;"><input type="checkbox"
+                name="strict_safe_browser" id="instStrictSebChk" style="width:auto;" /> 🔒 Strict Mode (Safe Browser
+              Compulsory)</label>
+            <label style="display:flex; align-items:center; gap:6px; color:#f87171;"><input type="checkbox"
+                name="block_mobile" id="instBlockMobileChk" style="width:auto;" /> 🚫📱 Block Mobile (Desktop/Laptop
+              Only)</label>
+            <div style="grid-column: 1 / -1;"><button type="submit" class="button">Save &amp; Schedule Exam</button>
+            </div>
+          </form>
+        </div>
+        <div class="portal-table-wrap">
+          <table class="portal-table">
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Type / Mode</th>
+                <th>Config</th>
+                <th>Status</th>
+                <th>Results</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="instExamsTableBody"></tbody>
+          </table>
+        </div>
+        <div id="instExamAnalyticsBox" class="card" style="margin-top:16px; display:none;"></div>
+      </section>
+
+      <!-- SAAS TAB D: SUBSCRIPTION, BRANDING SETTINGS & SUPPORT -->
+      <section class="admin-tab-content" id="tab-inst-settings">
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:18px;">
+          <div class="card">
+            <h3 style="margin-top:0;">Institute Branding &amp; Policy Settings</h3>
+            <form id="instSettingsForm" style="display:grid; gap:10px;">
+              <label>Result Release Policy
+                <select name="result_release_policy" id="instSetPolicy">
+                  <option value="IMMEDIATE">Immediate</option>
+                  <option value="MANUAL">Manual Admin Release</option>
+                  <option value="SCHEDULED">After Exam Window</option>
+                </select>
+              </label>
+              <label>Evidence Retention (days) <input name="evidence_retention_days" id="instSetRetention" type="number"
+                  min="7" value="90" /></label>
+              <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox"
+                  name="enable_parent_portal" id="instSetParentPortal" style="width:auto;" /> Enable Optional Parent
+                Portal</label>
+              <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox"
+                  name="allow_teacher_result_publish" id="instSetTeacherPub" style="width:auto;" /> Allow Teachers to
+                Publish Results</label>
+              <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox"
+                  name="allow_ai_debugger_in_exam" id="instSetAiDebug" style="width:auto;" /> Allow AI Debugger in
+                Coding Exam</label>
+              <button type="submit" class="button">Save Settings</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-top:0;">Current Plan &amp; Support Ticket</h3>
+            <div id="instSubscriptionBox" class="muted" style="margin-bottom:16px;">Loading plan details...</div>
+            <form id="instSupportTicketForm" style="display:grid; gap:8px;">
+              <label>Category
+                <select name="category">
+                  <option value="SUPPORT">General Support</option>
+                  <option value="BUG">Bug Report</option>
+                  <option value="FEATURE">Feature Request</option>
+                </select>
+              </label>
+              <label>Subject <input name="subject" required /></label>
+              <label>Description <textarea name="description" rows="2" required></textarea></label>
+              <button type="submit" class="button-secondary btn-sm">Submit Support Ticket</button>
+            </form>
+            <div id="instSupportTicketList" class="muted" style="margin-top:10px; font-size:0.82rem;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 1: STUDENTS & BULK INVITES -->
+      <section class="admin-tab-content" id="tab-students">
+        <div class="grid">
+          <!-- Left / Top: Upload Card -->
+          <div class="card" style="grid-column: span 2;">
+            <h2>Upload Students & Auto-Send Invites</h2>
+            <p class="muted">Upload your student list in Excel (.xlsx, .xls) or CSV format. Headers like
+              <code>Name</code> and <code>Email</code> (and optional <code>Roll No</code>) are automatically recognized.
             </p>
 
-            <!-- Publish Input Form -->
-            <form id="publishExamForm" style="display:grid;gap:14px;text-align:left;">
-              <label>
-                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Coaching / Institute Name <span style="color:var(--warning);">*</span></span>
-                <input type="text" id="pubCoachingName" required placeholder="e.g. Apex Classes, Allen Institute, Physics Wallah" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
-              </label>
-
-              <label>
-                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Exam Title / Subject <span style="color:var(--warning);">*</span></span>
-                <input type="text" id="pubExamTitle" required placeholder="e.g. Class 12 Physics Full Mock Test" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
-              </label>
-
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-                <label>
-                  <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Exam Duration (Minutes)</span>
-                  <input type="number" id="pubDuration" value="60" min="5" max="300" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
-                </label>
-                <label>
-                  <span style="font-size:0.8rem;font-weight:700;color:var(--muted);">Total Marks (Optional)</span>
-                  <input type="number" id="pubTotalMarks" placeholder="e.g. 100" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
-                </label>
-              </div>
-
-              <label>
-                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Solve Any N Questions Limit (Optional — e.g. 50 out of 100)</span>
-                <input type="number" id="pubMaxAttemptQuestions" min="1" max="5000" placeholder="Leave blank to solve all questions, or enter e.g. 50" style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
-              </label>
-
-              <div style="background:rgba(2,6,23,0.55);padding:12px;border-radius:10px;border:1px solid var(--line);display:grid;gap:10px;">
-                <div style="font-size:0.78rem;font-weight:700;color:var(--ink);">Exam Mode Selection (Choose before generating link):</div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                  <button type="button" id="pubModeNormalBtn" style="padding:10px 8px;border-radius:8px;border:2px solid #00e676;background:rgba(0,230,118,0.14);color:#ecfdf5;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
-                    🟢 Normal Mode<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">Mobile + PC/Laptop (All Features)</span>
-                  </button>
-                  <button type="button" id="pubModeStrictBtn" style="padding:10px 8px;border-radius:8px;border:1px solid rgba(251,191,36,0.4);background:rgba(15,23,42,0.7);color:#fbbf24;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
-                    🔒 Strict Mode Exam<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">SEB Compulsory + Mobile Blocked</span>
-                  </button>
+            <form id="csvUploadForm">
+              <div class="dropzone-container" id="dropzoneBox">
+                <div class="dropzone-icon">📊</div>
+                <div class="dropzone-title">Drag & Drop Excel or CSV file here</div>
+                <div class="dropzone-desc">Supports Excel spreadsheets from colleges, Google Sheets exports, or CSV
+                  lists.</div>
+                <div class="dropzone-chips">
+                  <span class="format-chip">.XLSX</span>
+                  <span class="format-chip">.XLS</span>
+                  <span class="format-chip">.CSV</span>
                 </div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:4px;border-top:1px dashed rgba(148,163,184,0.2);">
-                  <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#fbbf24;cursor:pointer;">
-                    <input type="checkbox" id="pubStrictSeb" style="width:auto;" /> 🔒 SEB Compulsory
-                  </label>
-                  <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#f87171;cursor:pointer;">
-                    <input type="checkbox" id="pubBlockMobile" style="width:auto;" /> 🚫📱 Block Mobile (PC Only)
-                  </label>
+                <input id="studentsCsv" type="file" accept=".csv,.xlsx,.xlsm,.xls" style="display: none;" />
+                <div id="fileSelectedBox" class="file-selected-box">
+                  <span style="font-size: 1.4rem;">📄</span>
+                  <div style="flex: 1;">
+                    <strong id="fileSelectedName">No file selected</strong>
+                    <div class="muted" id="fileSelectedSize" style="font-size: 0.75rem;">-</div>
+                  </div>
+                  <button type="button" id="removeFileBtn" class="button-secondary btn-sm"
+                    style="min-height: 28px;">Change</button>
                 </div>
               </div>
 
-              <div style="background:rgba(0,242,254,0.06);border:1px solid rgba(0,242,254,0.2);border-radius:8px;padding:12px;font-size:0.75rem;color:#cbd5e1;line-height:1.4;">
-                🛡️ <strong>Anti-Leak Guarantee:</strong> When students take this exam, their <strong>Name + Roll Number + Coaching Name</strong> will be visibly watermarked diagonally across every question. Any mobile photography will permanently link the leaked image to that candidate.
-              </div>
+              <label class="check-row"
+                style="background: rgba(0, 242, 254, 0.05); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(0, 242, 254, 0.2);">
+                <input id="sendInvitesOnUpload" type="checkbox" checked />
+                <span><strong>Automatically send invite emails immediately after import</strong> <span
+                    class="muted">(Emails sent with secure one-time exam link)</span></span>
+              </label>
 
-              <button type="submit" class="btn-glow" style="width:100%;padding:14px;font-size:1rem;margin-top:6px;">
-                🚀 Generate Shareable Exam Link
-              </button>
+              <label class="check-row"
+                style="background: rgba(245, 158, 11, 0.08); padding: 12px 16px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.35);">
+                <input id="sendInvitesStrictMode" type="checkbox" />
+                <span><strong style="color:#fbbf24;">🔒 Strict Mode Exam Link (SEB Compulsory + Mobile Blocked)</strong>
+                  <span class="muted">(Leave unchecked for Normal Mode where Mobile &amp; PC both work with all
+                    proctoring features)</span></span>
+              </label>
+
+              <div class="actions" style="margin-top: 12px;">
+                <button type="submit" id="uploadSubmitBtn">
+                  🚀 Upload &amp; Send Invites
+                </button>
+                <button type="button" class="button-secondary" data-send-invites>
+                  ✉️ Send Invites to Pending Students
+                </button>
+                <button type="button" class="button-secondary" id="resendAllInvitesBtn">
+                  🔄 Resend to All Students
+                </button>
+                <button type="button" class="button-secondary" data-generate-pins>
+                  🔑 Generate PINs
+                </button>
+              </div>
             </form>
 
-            <!-- Success Card with Link & WhatsApp Share -->
-            <div id="publishSuccessView" style="display:none;margin-top:20px;text-align:left;background:rgba(15,23,42,0.9);border:1px solid rgba(0,230,118,0.4);border-radius:12px;padding:20px;">
-              <div style="display:flex;align-items:center;gap:8px;color:#00e676;font-weight:700;font-size:0.95rem;margin-bottom:12px;">
-                <span>✅ Exam Published Successfully!</span>
-              </div>
-              <p class="muted" style="font-size:0.8rem;margin:0 0 10px;">Send this link to your students via WhatsApp, Telegram, or Email:</p>
-              
-              <div style="display:flex;gap:8px;margin-bottom:14px;">
-                <input type="text" id="pubShareableLink" readonly style="flex:1;padding:10px;border-radius:8px;background:#090d16;border:1px solid var(--line);color:#00f2fe;font-family:'JetBrains Mono',monospace;font-size:0.78rem;" />
-                <button type="button" id="btnCopyPubLink" class="button" style="white-space:nowrap;padding:10px 16px;">
-                  📋 Copy Link
-                </button>
-              </div>
+            <div class="result-list" data-import-result></div>
+            <div class="result-list" data-invite-result></div>
+          </div>
 
-              <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                <a id="pubWhatsappShareBtn" href="#" target="_blank" class="button" style="flex:1;background:#25d366;color:#fff;border:none;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;">
-                  📲 Share on WhatsApp
-                </a>
-                <a id="pubOpenStudentPreview" href="#" target="_blank" class="button button-secondary" style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
-                  👀 Open as Student
-                </a>
+          <!-- Right: Delivery Test Card -->
+          <div class="card">
+            <h2>Quick Email Delivery Test</h2>
+            <p class="muted">Verify your SMTP server by sending a quick test invitation to any email address.</p>
+            <div style="display: grid; gap: 14px;">
+              <label>
+                Recipient Email
+                <input type="email" data-test-email-address placeholder="example@gmail.com" autocomplete="email"
+                  required />
+              </label>
+              <button type="button" class="button-secondary" data-send-test-email id="btnSendTestEmail">
+                Send Delivery Test
+              </button>
+            </div>
+            <div style="margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line);">
+              <div class="eyebrow">SMTP Config Status</div>
+              <div style="font-size: 0.85rem; color: #94a3b8; display: grid; gap: 6px;">
+                <div>Server: <strong style="color: #fff;">smtp.gmail.com:465 (SSL)</strong></div>
+                <div>Sender: <strong style="color: #fff;">ExamGuard AI</strong></div>
+                <div>Status: <span style="color: #00e676; font-weight: 700;">● Authenticated &amp; Ready</span></div>
               </div>
             </div>
-          </section>
-        </div>
+          </div>
 
-
-        <!-- TAB 4: EXAM REPORTS & HISTORY -->
-        <section class="admin-tab-content" id="tab-reports">
-          <!-- COACHING & MCQ CANDIDATES SUBMISSIONS CARD -->
-          <div class="card wide-card" style="margin-bottom: 24px;">
-            <div class="panel-head" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px;">
+          <!-- Full Width: Live Students Table -->
+          <div class="card wide-card">
+            <div class="panel-head" style="margin-bottom: 16px;">
               <div>
-                <div class="hero-shield-badge">📝 Live Assessment Results</div>
-                <h2 style="margin:8px 0 4px;">Candidate Submissions &amp; Scores (<span id="coachingSubmissionsCount">0</span>)</h2>
-                <p class="muted">Live list of students who completed or are taking the exam via coaching link, with their exact scores and submit timestamps.</p>
+                <h2>Student Directory &amp; Invite Status</h2>
+                <p class="muted">Live status of all uploaded candidates. Track who received an invite, view PINs, or
+                  copy direct exam access links.</p>
               </div>
-              <div class="actions compact-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <select id="coachingSubmissionExamFilter" style="padding:8px 12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--line);color:#f8fafc;font-size:0.82rem;">
-                  <option value="latest">✨ Latest Generated Test Only</option>
-                  <option value="all">📚 All Tests Combined</option>
-                </select>
-                <button type="button" class="btn-glow btn-sm" id="btnDownloadCandidateResults" style="padding: 8px 16px;">
-                  📥 Download Results (.xlsx)
-                </button>
-                <button type="button" class="button-secondary btn-sm" id="btnRefreshCoachingSubmissions">
-                  🔄 Refresh Submissions
-                </button>
+              <button type="button" class="button-secondary btn-sm" id="btnRefreshStudents">
+                🔄 Refresh List
+              </button>
+            </div>
+
+            <!-- Search & Filter Toolbar -->
+            <div class="table-toolbar">
+              <div class="search-box-wrapper">
+                <span class="search-box-icon">🔍</span>
+                <input type="text" id="studentSearchInput" placeholder="Search by name, email, or roll no..." />
+              </div>
+              <div class="filter-group">
+                <button type="button" class="filter-btn active" data-filter="all">All (<span
+                    id="countFilterAll">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="sent">Sent (<span
+                    id="countFilterSent">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="pending">Pending (<span
+                    id="countFilterPending">0</span>)</button>
+                <button type="button" class="filter-btn" data-filter="failed">Failed (<span
+                    id="countFilterFailed">0</span>)</button>
               </div>
             </div>
 
-            <div class="table-responsive" style="margin-top: 18px;">
+            <!-- Students Table -->
+            <div class="table-responsive">
               <table class="modern-table">
                 <thead>
                   <tr>
                     <th>Roll No</th>
                     <th>Candidate Name</th>
-                    <th>Coaching / Batch</th>
-                    <th>Score (Correct / Total)</th>
-                    <th>Percentage</th>
-                    <th>Status</th>
-                    <th>Submitted At</th>
+                    <th>Email Address</th>
+                    <th>Invite Status</th>
+                    <th>Sent At</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
-                <tbody id="coachingSubmissionsTableBody">
+                <tbody id="studentsTableBody">
                   <tr>
-                    <td colspan="7" style="text-align: center; color: var(--muted); padding: 24px;">Loading candidate submissions...</td>
+                    <td colspan="6" style="text-align: center; color: var(--muted); padding: 32px;">
+                      No students imported yet. Upload an Excel or CSV file above.
+                    </td>
                   </tr>
                 </tbody>
               </table>
             </div>
           </div>
+        </div>
+      </section>
 
-          <div class="card wide-card">
+      <!-- TAB 2: CONTEST SCHEDULE -->
+      <section class="admin-tab-content" id="tab-schedule">
+        <div class="card" style="max-width: 680px; margin: 0 auto;">
+          <h2>Contest Schedule &amp; Publication</h2>
+          <p class="muted">Set the scheduled window for students to take the exam. The exam lock automatically enforces
+            this timeframe.</p>
+          <form id="contestScheduleForm">
+            <label>
+              Contest Title
+              <input id="contestTitle" name="title" type="text"
+                placeholder="e.g. Full Stack Engineering Online Assessment" required />
+            </label>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+              <label>
+                Start Time
+                <input id="contestStartTime" name="start_time" type="datetime-local" required />
+              </label>
+              <label>
+                End Time
+                <input id="contestEndTime" name="end_time" type="datetime-local" required />
+              </label>
+            </div>
+            <label class="check-row"
+              style="background: rgba(15, 23, 42, 0.6); padding: 12px 16px; border-radius: 8px; border: 1px solid var(--line);">
+              <input id="contestPublished" type="checkbox" checked />
+              <span><strong>Publish contest immediately</strong> (Students can enter after start time)</span>
+            </label>
+            <button type="submit" class="btn-glow">Save Contest Schedule</button>
+          </form>
+          <div class="result-list" data-schedule-summary></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: QUESTION BANK & EXAM STUDIO -->
+      <section class="admin-tab-content active" id="tab-questions">
+        <div class="card wide-card">
+          <h2>Question Bank &amp; Coaching Exam Studio</h2>
+          <p class="muted">Add questions via Excel/CSV, Paper Paste, AI generator, or create branded exams with
+            anti-cheating watermarks.</p>
+
+          <section class="ai-generator-panel">
+            <div class="eyebrow">Gemini AI Engine</div>
+            <h3>Generate Questions with AI</h3>
+            <form id="aiQuestionForm" class="ai-generator-form">
+              <label>
+                Topic
+                <input id="aiTopic" name="topic" type="text"
+                  placeholder="e.g. Binary Search, Dynamic Programming, Strings" required />
+              </label>
+              <label>
+                Difficulty
+                <select id="aiDifficulty" name="difficulty" required>
+                  <option value="Easy">Easy</option>
+                  <option value="Medium" selected>Medium</option>
+                  <option value="Hard">Hard</option>
+                </select>
+              </label>
+              <label>
+                Count
+                <input id="aiQuestionCount" name="count" type="number" min="1" max="10" value="3" required />
+              </label>
+              <button type="submit" id="btnGenerateAi">✨ Generate with AI</button>
+            </form>
+            <div class="actions ai-generator-actions">
+              <button type="button" class="button-secondary" data-add-all-ai-questions hidden>Add All Generated</button>
+            </div>
+            <div class="ai-question-list" data-ai-question-results></div>
+          </section>
+
+          <section class="problem-bank-panel">
             <div class="panel-head">
-              <div>
-                <h2>Coding Contest History &amp; Integrity Reports</h2>
-                <p class="muted">Download comprehensive Excel reports containing candidate scores, proctoring violation logs, and test case results.</p>
-              </div>
+              <h3>Problems in Contest Bank</h3>
               <div class="actions compact-actions">
-                <button type="button" class="button-secondary" data-refresh-exam-history>🔄 Refresh History</button>
-                <button type="button" class="button" data-download-report>📥 Download Comprehensive Report (.xlsx)</button>
+                <button type="button" class="button-secondary" data-add-problem>+ Add Question</button>
+                <button type="button" class="button-danger btn-sm" data-remove-problem>Remove Question</button>
+              </div>
+            </div>
+            <div class="problem-bank-list" data-problem-bank></div>
+          </section>
+
+          <form id="codingProblemForm">
+            <div class="problem-form-grid">
+              <label>
+                Problem Title
+                <input id="problemTitle" name="title" type="text" required />
+              </label>
+              <label>
+                Statement
+                <textarea id="problemStatement" name="statement" rows="4" required></textarea>
+              </label>
+              <label>
+                Input Format
+                <textarea id="problemInputFormat" name="input_format" rows="3" required></textarea>
+              </label>
+              <label>
+                Output Format
+                <textarea id="problemOutputFormat" name="output_format" rows="3" required></textarea>
+              </label>
+              <label>
+                Constraints
+                <textarea id="problemConstraints" name="constraints" rows="3" required></textarea>
+              </label>
+            </div>
+
+            <fieldset class="language-picker"
+              style="background: rgba(15, 23, 42, 0.5); padding: 16px; border-radius: 8px; border: 1px solid var(--line); margin: 16px 0;">
+              <legend style="color: var(--accent); font-weight: 700; padding: 0 8px;">Enabled Languages</legend>
+              <div style="display: flex; gap: 24px; flex-wrap: wrap;">
+                <label class="check-row">
+                  <input id="enablePython" type="checkbox" checked />
+                  Python 3
+                </label>
+                <label class="check-row">
+                  <input id="enableCpp" type="checkbox" checked />
+                  C++ 17
+                </label>
+                <label class="check-row">
+                  <input id="enableJava" type="checkbox" checked />
+                  Java 17
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="starter-grid">
+              <label data-language-field="python">
+                Python Starter Code
+                <textarea id="starterPython" name="starter_code_python" rows="7"></textarea>
+              </label>
+              <label data-language-field="cpp">
+                C++ Starter Code
+                <textarea id="starterCpp" name="starter_code_cpp" rows="7"></textarea>
+              </label>
+              <label data-language-field="java">
+                Java Starter Code
+                <textarea id="starterJava" name="starter_code_java" rows="7"></textarea>
+              </label>
+            </div>
+
+            <div class="panel-head" style="margin: 20px 0 10px;">
+              <h3>Test Cases (10 required per problem)</h3>
+              <span class="muted" style="font-size: 0.8rem;">Cases marked "Visible sample" will be shown to
+                candidate</span>
+            </div>
+            <div class="test-case-list" data-test-cases></div>
+
+            <div class="actions">
+              <button type="submit" class="btn-glow">Save Coding Questions</button>
+            </div>
+          </form>
+          <div class="result-list" data-problem-summary></div>
+
+          <!-- OBJECTIVE & MCQ QUESTION BANK -->
+          <section class="mcq-admin-panel" style="margin-top:40px;border-top:1px solid var(--line);padding-top:30px;">
+            <div class="panel-head"
+              style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px;">
+              <div>
+                <div class="hero-shield-badge">📝 Objective (MCQ) Assessment Studio</div>
+                <h3 style="font-size:1.3rem;margin:8px 0 4px;">Question Bank &amp; Coaching Publishing</h3>
+                <p class="muted">Add questions via Excel/CSV, Paper Paste, AI generator, or create branded exams with
+                  anti-cheating watermarks.</p>
+              </div>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <button type="button" id="btnOpenPublishModal" class="btn-glow"
+                  style="padding:10px 22px;font-size:0.9rem;display:inline-flex;align-items:center;gap:8px;">
+                  🚀 Publish Exam for Coaching
+                </button>
+                <button type="button" id="btnClearAllMcqs" class="button-danger btn-sm" style="padding:8px 14px;">
+                  🗑️ Clear All MCQs
+                </button>
               </div>
             </div>
 
-            <div class="table-responsive" style="margin-top: 20px;">
-              <table class="modern-table">
-                <thead>
-                  <tr>
-                    <th>Exam Title</th>
-                    <th>Start Time</th>
-                    <th>End Time</th>
-                    <th>Status</th>
-                    <th>Submissions</th>
-                    <th>Download Report</th>
-                  </tr>
-                </thead>
-                <tbody data-exam-history>
-                  <tr>
-                    <td colspan="6" style="text-align: center; color: var(--muted); padding: 24px;">Loading exam history...</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+            <!-- Question Addition Mode Navigation Tabs -->
+            <nav class="mcq-studio-nav" aria-label="Question import modes">
+              <button type="button" class="mcq-subtab-btn active" data-mcq-tab="upload">
+                📁 Excel / CSV Bulk Upload
+              </button>
+              <button type="button" class="mcq-subtab-btn" data-mcq-tab="paste">
+                📋 Quick Paper Paste
+              </button>
+              <button type="button" class="mcq-subtab-btn" data-mcq-tab="ai">
+                ✨ AI Bulk Generator
+              </button>
+              <button type="button" class="mcq-subtab-btn" data-mcq-tab="single">
+                ➕ Single Question Add
+              </button>
+            </nav>
 
-        <!-- TAB 5: MANAGE COACHINGS & COLLEGES (SUPER-ADMIN ONLY) -->
-        <section class="admin-tab-content" id="tab-institutes">
-          <div class="grid">
-            <!-- Left: Add New Coaching Account Card -->
-            <div class="card" style="grid-column: span 1;">
-              <div class="hero-shield-badge">🏫 Coaching Onboarding</div>
-              <h2 style="margin: 8px 0 6px;">Add New Coaching / College</h2>
-              <p class="muted" style="margin-bottom: 18px; font-size: 0.85rem;">
-                Create a dedicated login ID and password for affiliated coaching centers or colleges. They can use these credentials to log in, upload questions, and conduct exams for their students.
+            <!-- TAB 1: EXCEL / CSV BULK UPLOAD -->
+            <div class="mcq-import-view" id="mcqViewUpload">
+              <div class="dropzone-container" id="mcqDropzoneBox" style="cursor:pointer;">
+                <div class="dropzone-icon">📊</div>
+                <div class="dropzone-title">Upload Questions Spreadsheet (.xlsx, .xls, .csv)</div>
+                <div class="dropzone-desc">Drag & drop your question sheet here, or click to browse. Easily upload
+                  50–500 questions in 1 second.</div>
+                <div class="dropzone-chips">
+                  <span class="format-chip">.XLSX</span>
+                  <span class="format-chip">.XLS</span>
+                  <span class="format-chip">.CSV</span>
+                </div>
+                <input id="mcqSheetInput" type="file" accept=".xlsx,.xls,.csv" style="display:none;" />
+                <div id="mcqFileSelectedBox" class="file-selected-box" style="display:none;">
+                  <span style="font-size:1.4rem;">📄</span>
+                  <div style="flex:1;">
+                    <strong id="mcqFileSelectedName">No file chosen</strong>
+                    <div class="muted" id="mcqFileSelectedSize" style="font-size:0.75rem;">-</div>
+                  </div>
+                  <button type="button" id="removeMcqFileBtn" class="button-secondary btn-sm"
+                    style="min-height:28px;">Change</button>
+                </div>
+              </div>
+
+              <div
+                style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;flex-wrap:wrap;gap:12px;">
+                <button type="button" id="btnUploadMcqSheet" class="btn-glow" style="padding:12px 24px;">
+                  🚀 Upload &amp; Import Questions
+                </button>
+                <div class="template-download-strip" style="border:none;padding:0;margin:0;">
+                  <span>Need sample format?</span>
+                  <button type="button" data-download-mcq-template="xlsx" class="button button-secondary btn-sm">
+                    ⬇️ Template (.xlsx)
+                  </button>
+                  <button type="button" data-download-mcq-template="csv" class="button button-secondary btn-sm">
+                    ⬇️ Template (.csv)
+                  </button>
+                </div>
+              </div>
+              <div id="mcqUploadStatus" style="margin-top:12px;font-size:0.85rem;"></div>
+            </div>
+
+            <!-- TAB 2: QUICK PAPER PASTE -->
+            <div class="mcq-import-view" id="mcqViewPaste" style="display:none;">
+              <p class="muted" style="margin-top:0;font-size:0.85rem;line-height:1.5;">
+                Copy &amp; paste question sets directly from Word, Notepad, or PDF. Format each question with choices
+                <code>A) B) C) D)</code> and <code>Answer: A</code> (or <code>Ans: B</code>).
               </p>
+              <textarea id="mcqPasteText" rows="9"
+                style="width:100%;background:#090d16;border:1px solid var(--line);border-radius:8px;padding:14px;color:#fff;font-family:'JetBrains Mono',monospace;font-size:0.82rem;line-height:1.5;"
+                placeholder="1. What is the capital of France?&#10;A) Berlin&#10;B) Madrid&#10;C) Paris&#10;D) Rome&#10;Answer: C&#10;&#10;2. Which data structure follows LIFO?&#10;A. Queue&#10;B. Stack&#10;C. Array&#10;D. Tree&#10;Ans: B"></textarea>
 
-              <form id="createInstituteForm" style="display: grid; gap: 12px;">
-                <label>
-                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Coaching / College Name <span style="color: var(--warning);">*</span></span>
-                  <input type="text" id="instName" name="name" required placeholder="e.g. Target Topper Classes, Apex Academy" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                </label>
-
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                  <label>
-                    <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Login ID / Username <span style="color: var(--warning);">*</span></span>
-                    <input type="text" id="instUsername" name="username" required placeholder="e.g. targettopper, apex101" autocomplete="username" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                  </label>
-                  <label>
-                    <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Assign Password <span style="color: var(--warning);">*</span></span>
-                    <input type="password" id="instPassword" name="password" required placeholder="••••••••" autocomplete="new-password" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                  </label>
+              <div
+                style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;flex-wrap:wrap;gap:12px;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span id="mcqPasteDetectedCount"
+                    style="padding:4px 10px;border-radius:999px;background:rgba(0,242,254,0.15);border:1px solid rgba(0,242,254,0.4);color:var(--accent);font-size:0.75rem;font-weight:700;">
+                    0 Questions Detected
+                  </span>
                 </div>
-
-                <label>
-                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Director / Contact Person</span>
-                  <input type="text" id="instContact" name="contact_person" placeholder="e.g. Director Sharma" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                </label>
-
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                  <label>
-                    <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Mobile / WhatsApp</span>
-                    <input type="tel" id="instPhone" name="phone" placeholder="e.g. 9876543210" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                  </label>
-                  <label>
-                    <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Email (Optional)</span>
-                    <input type="email" id="instEmail" name="email" placeholder="e.g. coaching@gmail.com" style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
-                  </label>
-                </div>
-
-                <button type="submit" id="btnCreateInstituteSubmit" class="btn-glow" style="margin-top: 6px; padding: 12px; font-weight: 700;">
-                  ➕ Create Coaching Account (खाता बनाएं)
-                </button>
-              </form>
-
-              <!-- Success Alert Box after creation -->
-              <div id="instCreateSuccessBox" style="display: none; margin-top: 16px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 10px; padding: 16px;">
-                <div style="color: #34d399; font-weight: 700; font-size: 0.95rem; margin-bottom: 6px;">✅ Coaching Account Created!</div>
-                <div id="instCreatedDetailsText" style="font-size: 0.85rem; color: #e2e8f0; line-height: 1.5; margin-bottom: 12px;"></div>
-                <button type="button" id="btnCopyInstWhatsappMsg" class="button" style="width: 100%; background: #25d366; color: #fff; font-weight: 700; border: none; padding: 10px;">
-                  📲 Copy Details for WhatsApp
+                <button type="button" id="btnParsePasteMcq" class="btn-glow" style="padding:10px 24px;">
+                  ⚡ Parse &amp; Add All Questions
                 </button>
               </div>
             </div>
 
-            <!-- Right: Coaching List Table Card -->
-            <div class="card wide-card" style="grid-column: span 2;">
-              <div class="panel-head" style="margin-bottom: 14px;">
-                <div>
-                  <h2>Affiliated Coachings &amp; Colleges (<span id="statTotalInstitutes">0</span>)</h2>
-                  <p class="muted">Manage all registered institutes. You can reset passwords, suspend/activate accounts, or copy login links.</p>
+            <!-- TAB 3: AI BULK GENERATOR -->
+            <div class="mcq-import-view" id="mcqViewAi" style="display:none;">
+              <p class="muted" style="margin-top:0;font-size:0.85rem;">
+                Generate complete multiple-choice question papers instantly on any academic or technical topic using AI.
+              </p>
+              <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:14px;margin-bottom:16px;">
+                <label>
+                  Topic / Subject
+                  <input id="aiMcqTopic" type="text"
+                    placeholder="e.g. Operating Systems, Physics Kinematics, Python OOP" required />
+                </label>
+                <label>
+                  Number of Questions
+                  <select id="aiMcqCount"
+                    style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
+                    <option value="5" selected>5 Questions</option>
+                    <option value="10">10 Questions</option>
+                    <option value="15">15 Questions</option>
+                    <option value="20">20 Questions</option>
+                    <option value="30">30 Questions</option>
+                  </select>
+                </label>
+                <label>
+                  Difficulty
+                  <select id="aiMcqDifficulty"
+                    style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
+                    <option value="Easy">Easy</option>
+                    <option value="Medium" selected>Medium</option>
+                    <option value="Hard">Hard</option>
+                  </select>
+                </label>
+              </div>
+
+              <button type="button" id="btnGenerateAiMcqs" class="btn-glow" style="padding:12px 24px;">
+                ✨ Generate &amp; Save MCQs
+              </button>
+              <div id="aiMcqStatus" style="margin-top:12px;font-size:0.85rem;"></div>
+            </div>
+
+            <!-- TAB 4: SINGLE QUESTION ADD (Existing Manual Form) -->
+            <div class="mcq-import-view" id="mcqViewSingle" style="display:none;">
+              <form id="createMcqForm" style="padding:0;background:none;border:none;margin:0;">
+                <label>
+                  Question Statement
+                  <textarea id="mcqQuestionText" name="question_text" rows="3"
+                    placeholder="e.g. Which data structure uses LIFO (Last In First Out) principle?"
+                    required></textarea>
+                </label>
+
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0;">
+                  <label>
+                    Option A
+                    <input id="mcqOptA" name="option_a" type="text" placeholder="e.g. Queue" required />
+                  </label>
+                  <label>
+                    Option B
+                    <input id="mcqOptB" name="option_b" type="text" placeholder="e.g. Stack" required />
+                  </label>
+                  <label>
+                    Option C
+                    <input id="mcqOptC" name="option_c" type="text" placeholder="e.g. Binary Tree" required />
+                  </label>
+                  <label>
+                    Option D
+                    <input id="mcqOptD" name="option_d" type="text" placeholder="e.g. Linked List" required />
+                  </label>
                 </div>
-                <button type="button" class="button-secondary btn-sm" id="btnRefreshInstitutes">
-                  🔄 Refresh List
+
+                <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+                  <label style="flex:1;min-width:200px;">
+                    Correct Answer
+                    <select id="mcqCorrectOption" name="correct_option" required
+                      style="width:100%;padding:10px;border-radius:8px;background:rgba(15,23,42,0.9);color:#fff;border:1px solid var(--line);">
+                      <option value="A">Option A</option>
+                      <option value="B" selected>Option B</option>
+                      <option value="C">Option C</option>
+                      <option value="D">Option D</option>
+                    </select>
+                  </label>
+                  <button type="submit" class="btn-glow" style="margin-top:22px;padding:12px 24px;">
+                    ➕ Save MCQ Question
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <!-- List of Current MCQs in Bank -->
+            <div style="display:flex;justify-content:space-between;align-items:center;margin:24px 0 12px;">
+              <h4 style="margin:0;font-size:1.1rem;color:#fff;">
+                Active Questions in Bank (<span id="adminMcqCount">0</span>)
+              </h4>
+              <button type="button" id="btnRefreshMcqList" class="button-secondary btn-sm">
+                🔄 Refresh List
+              </button>
+            </div>
+            <div id="adminMcqList" class="mcq-admin-list" style="display:grid;gap:12px;"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- PUBLISH COACHING EXAM MODAL -->
+      <div id="publishExamModal" class="modal-backdrop"
+        style="display:none;position:fixed;inset:0;z-index:99999;background:rgba(5,9,18,0.92);align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(20px);">
+        <section class="modal exam-hero-card"
+          style="max-width:560px;width:100%;border:1px solid rgba(0,242,254,0.3);box-shadow:0 0 50px rgba(0,242,254,0.2);padding:32px 28px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+            <div class="hero-shield-badge">🚀 Publish &amp; Share Exam</div>
+            <button type="button" id="closePublishModal"
+              style="background:none;border:none;color:#94a3b8;font-size:22px;cursor:pointer;">✕</button>
+          </div>
+          <h2 class="gradient-title" style="font-size:1.7rem;margin:0 0 8px;">Create Coaching Exam URL</h2>
+          <p class="muted" style="font-size:0.85rem;margin-bottom:20px;">
+            Generate a shareable proctored exam link for your students with automated self-registration and
+            anti-cheating watermarks.
+          </p>
+
+          <!-- Publish Input Form -->
+          <form id="publishExamForm" style="display:grid;gap:14px;text-align:left;">
+            <label>
+              <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Coaching / Institute Name <span
+                  style="color:var(--warning);">*</span></span>
+              <input type="text" id="pubCoachingName" required
+                placeholder="e.g. Apex Classes, Allen Institute, Physics Wallah"
+                style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+            </label>
+
+            <label>
+              <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Exam Title / Subject <span
+                  style="color:var(--warning);">*</span></span>
+              <input type="text" id="pubExamTitle" required placeholder="e.g. Class 12 Physics Full Mock Test"
+                style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+            </label>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <label>
+                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Exam Duration (Minutes)</span>
+                <input type="number" id="pubDuration" value="60" min="5" max="360"
+                  style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+              </label>
+              <label>
+                <span style="font-size:0.8rem;font-weight:700;color:var(--muted);">Total Marks (Optional)</span>
+                <input type="number" id="pubTotalMarks" placeholder="e.g. 100"
+                  style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+              </label>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <label>
+                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Start Date &amp; Time (Optional)</span>
+                <input type="datetime-local" id="pubStartsAt"
+                  style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+              </label>
+              <label>
+                <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Last / End Date &amp; Time
+                  (Optional)</span>
+                <input type="datetime-local" id="pubEndsAt"
+                  style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+              </label>
+            </div>
+
+            <label>
+              <span style="font-size:0.8rem;font-weight:700;color:var(--ink);">Solve Any N Questions Limit (Optional —
+                e.g. 50 out of 100)</span>
+              <input type="number" id="pubMaxAttemptQuestions" min="1" max="5000"
+                placeholder="Leave blank to solve all questions, or enter e.g. 50"
+                style="width:100%;padding:11px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid var(--line);color:#fff;" />
+            </label>
+
+            <div
+              style="background:rgba(2,6,23,0.55);padding:12px;border-radius:10px;border:1px solid var(--line);display:grid;gap:10px;">
+              <div style="font-size:0.78rem;font-weight:700;color:var(--ink);">Exam Mode Selection (Choose before
+                generating link):</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <button type="button" id="pubModeNormalBtn"
+                  style="padding:10px 8px;border-radius:8px;border:2px solid #00e676;background:rgba(0,230,118,0.14);color:#ecfdf5;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
+                  🟢 Normal Mode<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">Mobile + PC/Laptop
+                    (All Features)</span>
+                </button>
+                <button type="button" id="pubModeStrictBtn"
+                  style="padding:10px 8px;border-radius:8px;border:1px solid rgba(251,191,36,0.4);background:rgba(15,23,42,0.7);color:#fbbf24;font-size:0.78rem;font-weight:700;cursor:pointer;text-align:left;">
+                  🔒 Strict Mode Exam<br><span style="font-weight:400;font-size:0.7rem;color:#cbd5e1;">SEB Compulsory +
+                    Mobile Blocked</span>
                 </button>
               </div>
-
-              <!-- Search Box -->
-              <div class="table-toolbar" style="margin-bottom: 14px;">
-                <div class="search-box-wrapper" style="width: 100%;">
-                  <span class="search-box-icon">🔍</span>
-                  <input type="text" id="instituteSearchInput" placeholder="Search coaching by name, login ID, or phone..." style="width: 100%;" />
-                </div>
+              <div
+                style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:4px;border-top:1px dashed rgba(148,163,184,0.2);">
+                <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#fbbf24;cursor:pointer;">
+                  <input type="checkbox" id="pubStrictSeb" style="width:auto;" /> 🔒 SEB Compulsory
+                </label>
+                <label style="display:flex;align-items:center;gap:8px;font-size:0.76rem;color:#f87171;cursor:pointer;">
+                  <input type="checkbox" id="pubBlockMobile" style="width:auto;" /> 🚫📱 Block Mobile (PC Only)
+                </label>
               </div>
+            </div>
 
-              <div class="table-responsive">
-                <table class="modern-table">
-                  <thead>
-                    <tr>
-                      <th>Coaching / College</th>
-                      <th>Login ID (Username)</th>
-                      <th>Contact / Phone</th>
-                      <th>Status</th>
-                      <th>Created</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="institutesTableBody">
-                    <tr>
-                      <td colspan="6" style="text-align: center; color: var(--muted); padding: 24px;">Loading coachings list...</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+            <div
+              style="background:rgba(0,242,254,0.06);border:1px solid rgba(0,242,254,0.2);border-radius:8px;padding:12px;font-size:0.75rem;color:#cbd5e1;line-height:1.4;">
+              🛡️ <strong>Anti-Leak Guarantee:</strong> When students take this exam, their <strong>Name + Roll Number +
+                Coaching Name</strong> will be visibly watermarked diagonally across every question. Any mobile
+              photography will permanently link the leaked image to that candidate.
+            </div>
+
+            <button type="submit" class="btn-glow" style="width:100%;padding:14px;font-size:1rem;margin-top:6px;">
+              🚀 Generate Shareable Exam Link
+            </button>
+          </form>
+
+          <!-- Success Card with Link & WhatsApp Share -->
+          <div id="publishSuccessView"
+            style="display:none;margin-top:20px;text-align:left;background:rgba(15,23,42,0.9);border:1px solid rgba(0,230,118,0.4);border-radius:12px;padding:20px;">
+            <div
+              style="display:flex;align-items:center;gap:8px;color:#00e676;font-weight:700;font-size:0.95rem;margin-bottom:12px;">
+              <span>✅ Exam Published Successfully!</span>
+            </div>
+            <p class="muted" style="font-size:0.8rem;margin:0 0 10px;">Send this link to your students via WhatsApp,
+              Telegram, or Email:</p>
+
+            <div style="display:flex;gap:8px;margin-bottom:14px;">
+              <input type="text" id="pubShareableLink" readonly
+                style="flex:1;padding:10px;border-radius:8px;background:#090d16;border:1px solid var(--line);color:#00f2fe;font-family:'JetBrains Mono',monospace;font-size:0.78rem;" />
+              <button type="button" id="btnCopyPubLink" class="button" style="white-space:nowrap;padding:10px 16px;">
+                📋 Copy Link
+              </button>
+            </div>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <a id="pubWhatsappShareBtn" href="#" target="_blank" class="button"
+                style="flex:1;background:#25d366;color:#fff;border:none;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;">
+                📲 Share on WhatsApp
+              </a>
+              <a id="pubOpenStudentPreview" href="#" target="_blank" class="button button-secondary"
+                style="display:inline-flex;align-items:center;gap:6px;text-decoration:none;">
+                👀 Open as Student
+              </a>
             </div>
           </div>
         </section>
       </div>
-    </main>
 
-    <script src="../js/portal_shell.js"></script>
-    <script src="../js/main.js"></script>
-    <script src="../js/admin_institute_ext.js"></script>
-    <script>
-      // Tab switcher logic
-      document.addEventListener("DOMContentLoaded", () => {
-        const tabButtons = document.querySelectorAll(".admin-tab-btn");
-        const tabContents = document.querySelectorAll(".admin-tab-content");
 
-        tabButtons.forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const targetTab = btn.dataset.adminTab;
-            if (!targetTab) return;
-            tabButtons.forEach((b) => b.classList.remove("active"));
-            tabContents.forEach((c) => c.classList.remove("active"));
-            btn.classList.add("active");
-            document.getElementById("tab-" + targetTab)?.classList.add("active");
-          });
-        });
+      <!-- TAB 4: EXAM REPORTS & HISTORY -->
+      <section class="admin-tab-content" id="tab-reports">
+        <!-- COACHING & MCQ CANDIDATES SUBMISSIONS CARD -->
+        <div class="card wide-card" style="margin-bottom: 24px;">
+          <div class="panel-head"
+            style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:16px;">
+            <div>
+              <div class="hero-shield-badge">📝 Live Assessment Results</div>
+              <h2 style="margin:8px 0 4px;">Candidate Submissions &amp; Scores (<span
+                  id="coachingSubmissionsCount">0</span>)</h2>
+              <p class="muted">Live list of students who completed or are taking the exam via coaching link, with their
+                exact scores and submit timestamps.</p>
+            </div>
+            <div class="actions compact-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select id="coachingSubmissionExamFilter"
+                style="padding:8px 12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--line);color:#f8fafc;font-size:0.82rem;">
+                <option value="latest">✨ Latest Generated Test Only</option>
+                <option value="all">📚 All Tests Combined</option>
+              </select>
+              <button type="button" class="btn-glow btn-sm" id="btnDownloadCandidateResults" style="padding: 8px 16px;">
+                📥 Download Results (.xlsx)
+              </button>
+              <button type="button" class="button-secondary btn-sm" id="btnRefreshCoachingSubmissions">
+                🔄 Refresh Submissions
+              </button>
+            </div>
+          </div>
 
-        // Demo fill buttons
-        document.getElementById("btnCoachingDemoFill")?.addEventListener("click", () => {
-          const u = document.querySelector('#adminLoginForm [name="username"]');
-          const p = document.querySelector('#adminLoginForm [name="password"]');
-          if (u) u.value = "targettopper";
-          if (p) p.value = "topper123";
-        });
+          <div class="table-responsive" style="margin-top: 18px;">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th>Roll No</th>
+                  <th>Candidate Name</th>
+                  <th>Coaching / Batch</th>
+                  <th>Score (Correct / Total)</th>
+                  <th>Percentage</th>
+                  <th>Status</th>
+                  <th>Submitted At</th>
+                </tr>
+              </thead>
+              <tbody id="coachingSubmissionsTableBody">
+                <tr>
+                  <td colspan="7" style="text-align: center; color: var(--muted); padding: 24px;">Loading candidate
+                    submissions...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
-        // Dropzone drag & drop handling
-        const dropzone = document.getElementById("dropzoneBox");
-        const fileInput = document.getElementById("studentsCsv");
-        const fileBox = document.getElementById("fileSelectedBox");
-        const fileNameEl = document.getElementById("fileSelectedName");
-        const fileSizeEl = document.getElementById("fileSelectedSize");
-        const removeFileBtn = document.getElementById("removeFileBtn");
+        <div class="card wide-card">
+          <div class="panel-head">
+            <div>
+              <h2>Coding Contest History &amp; Integrity Reports</h2>
+              <p class="muted">Download comprehensive Excel reports containing candidate scores, proctoring violation
+                logs, and test case results.</p>
+            </div>
+            <div class="actions compact-actions">
+              <button type="button" class="button-secondary" data-refresh-exam-history>🔄 Refresh History</button>
+              <button type="button" class="button" data-download-report>📥 Download Comprehensive Report
+                (.xlsx)</button>
+            </div>
+          </div>
 
-        if (dropzone && fileInput) {
-          dropzone.addEventListener("click", (e) => {
-            if (e.target !== removeFileBtn) fileInput.click();
-          });
+          <div class="table-responsive" style="margin-top: 20px;">
+            <table class="modern-table">
+              <thead>
+                <tr>
+                  <th>Exam Title</th>
+                  <th>Start Time</th>
+                  <th>End Time</th>
+                  <th>Status</th>
+                  <th>Submissions</th>
+                  <th>Download Report</th>
+                </tr>
+              </thead>
+              <tbody data-exam-history>
+                <tr>
+                  <td colspan="6" style="text-align: center; color: var(--muted); padding: 24px;">Loading exam
+                    history...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
-          dropzone.addEventListener("dragover", (e) => {
-            e.preventDefault();
-            dropzone.classList.add("dragover");
-          });
+      <!-- TAB 5: MANAGE COACHINGS & COLLEGES (SUPER-ADMIN ONLY) -->
+      <section class="admin-tab-content" id="tab-institutes">
+        <div class="grid">
+          <!-- Left: Add New Coaching Account Card -->
+          <div class="card" style="grid-column: span 1;">
+            <div class="hero-shield-badge">🏫 Coaching Onboarding</div>
+            <h2 style="margin: 8px 0 6px;">Add New Coaching / College</h2>
+            <p class="muted" style="margin-bottom: 18px; font-size: 0.85rem;">
+              Create a dedicated login ID and password for affiliated coaching centers or colleges. They can use these
+              credentials to log in, upload questions, and conduct exams for their students.
+            </p>
 
-          dropzone.addEventListener("dragleave", () => {
-            dropzone.classList.remove("dragover");
-          });
+            <form id="createInstituteForm" style="display: grid; gap: 12px;">
+              <label>
+                <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Coaching / College Name <span
+                    style="color: var(--warning);">*</span></span>
+                <input type="text" id="instName" name="name" required
+                  placeholder="e.g. Target Topper Classes, Apex Academy"
+                  style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+              </label>
 
-          dropzone.addEventListener("drop", (e) => {
-            e.preventDefault();
-            dropzone.classList.remove("dragover");
-            if (e.dataTransfer.files?.length) {
-              fileInput.files = e.dataTransfer.files;
-              updateFileDisplay(e.dataTransfer.files[0]);
-            }
-          });
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <label>
+                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Login ID / Username <span
+                      style="color: var(--warning);">*</span></span>
+                  <input type="text" id="instUsername" name="username" required placeholder="e.g. targettopper, apex101"
+                    autocomplete="username"
+                    style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+                </label>
+                <label>
+                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Assign Password <span
+                      style="color: var(--warning);">*</span></span>
+                  <input type="password" id="instPassword" name="password" required placeholder="••••••••"
+                    autocomplete="new-password"
+                    style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+                </label>
+              </div>
 
-          fileInput.addEventListener("change", () => {
-            if (fileInput.files?.length) {
-              updateFileDisplay(fileInput.files[0]);
-            }
-          });
+              <label>
+                <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Director / Contact Person</span>
+                <input type="text" id="instContact" name="contact_person" placeholder="e.g. Director Sharma"
+                  style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+              </label>
 
-          removeFileBtn?.addEventListener("click", (e) => {
-            e.stopPropagation();
-            fileInput.value = "";
-            fileBox.classList.remove("active");
-          });
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <label>
+                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Mobile / WhatsApp</span>
+                  <input type="tel" id="instPhone" name="phone" placeholder="e.g. 9876543210"
+                    style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+                </label>
+                <label>
+                  <span style="font-size: 0.82rem; font-weight: 700; color: #f8fafc;">Email (Optional)</span>
+                  <input type="email" id="instEmail" name="email" placeholder="e.g. coaching@gmail.com"
+                    style="width: 100%; padding: 10px; border-radius: 8px; background: rgba(15,23,42,0.8); border: 1px solid var(--line); color: #fff;" />
+                </label>
+              </div>
 
-          function updateFileDisplay(file) {
-            if (!file) return;
-            fileNameEl.textContent = file.name;
-            const sizeInKb = (file.size / 1024).toFixed(1);
-            fileSizeEl.textContent = sizeInKb + " KB";
-            fileBox.classList.add("active");
-          }
-        }
+              <button type="submit" id="btnCreateInstituteSubmit" class="btn-glow"
+                style="margin-top: 6px; padding: 12px; font-weight: 700;">
+                ➕ Create Coaching Account (खाता बनाएं)
+              </button>
+            </form>
 
-        // Live Clock
-        const clockEl = document.querySelector("[data-live-clock]");
-        function updateClock() {
-          if (clockEl) {
-            clockEl.textContent = new Date().toLocaleTimeString();
-          }
-        }
-        setInterval(updateClock, 1000);
-        updateClock();
+            <!-- Success Alert Box after creation -->
+            <div id="instCreateSuccessBox"
+              style="display: none; margin-top: 16px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 10px; padding: 16px;">
+              <div style="color: #34d399; font-weight: 700; font-size: 0.95rem; margin-bottom: 6px;">✅ Coaching Account
+                Created!</div>
+              <div id="instCreatedDetailsText"
+                style="font-size: 0.85rem; color: #e2e8f0; line-height: 1.5; margin-bottom: 12px;"></div>
+              <button type="button" id="btnCopyInstWhatsappMsg" class="button"
+                style="width: 100%; background: #25d366; color: #fff; font-weight: 700; border: none; padding: 10px;">
+                📲 Copy Details for WhatsApp
+              </button>
+            </div>
+          </div>
 
-        // Logout handling
-        document.getElementById("adminLogoutBtn")?.addEventListener("click", () => {
-          localStorage.removeItem("examguard_token");
-          localStorage.removeItem("examguard_admin_user");
-          window.location.href = "login.html";
+          <!-- Right: Coaching List Table Card -->
+          <div class="card wide-card" style="grid-column: span 2;">
+            <div class="panel-head" style="margin-bottom: 14px;">
+              <div>
+                <h2>Affiliated Coachings &amp; Colleges (<span id="statTotalInstitutes">0</span>)</h2>
+                <p class="muted">Manage all registered institutes. You can reset passwords, suspend/activate accounts,
+                  or copy login links.</p>
+              </div>
+              <button type="button" class="button-secondary btn-sm" id="btnRefreshInstitutes">
+                🔄 Refresh List
+              </button>
+            </div>
+
+            <!-- Search Box -->
+            <div class="table-toolbar" style="margin-bottom: 14px;">
+              <div class="search-box-wrapper" style="width: 100%;">
+                <span class="search-box-icon">🔍</span>
+                <input type="text" id="instituteSearchInput"
+                  placeholder="Search coaching by name, login ID, or phone..." style="width: 100%;" />
+              </div>
+            </div>
+
+            <div class="table-responsive">
+              <table class="modern-table">
+                <thead>
+                  <tr>
+                    <th>Coaching / College</th>
+                    <th>Login ID (Username)</th>
+                    <th>Contact / Phone</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="institutesTableBody">
+                  <tr>
+                    <td colspan="6" style="text-align: center; color: var(--muted); padding: 24px;">Loading coachings
+                      list...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="../js/portal_shell.js"></script>
+  <script src="../js/main.js"></script>
+  <script src="../js/admin_institute_ext.js"></script>
+  <script>
+    // Tab switcher logic
+    document.addEventListener("DOMContentLoaded", () => {
+      const tabButtons = document.querySelectorAll(".admin-tab-btn");
+      const tabContents = document.querySelectorAll(".admin-tab-content");
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetTab = btn.dataset.adminTab;
+          if (!targetTab) return;
+          tabButtons.forEach((b) => b.classList.remove("active"));
+          tabContents.forEach((c) => c.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById("tab-" + targetTab)?.classList.add("active");
         });
       });
-    </script>
-  </body>
+
+      // Demo fill buttons
+      document.getElementById("btnCoachingDemoFill")?.addEventListener("click", () => {
+        const u = document.querySelector('#adminLoginForm [name="username"]');
+        const p = document.querySelector('#adminLoginForm [name="password"]');
+        if (u) u.value = "targettopper";
+        if (p) p.value = "topper123";
+      });
+
+      // Dropzone drag & drop handling
+      const dropzone = document.getElementById("dropzoneBox");
+      const fileInput = document.getElementById("studentsCsv");
+      const fileBox = document.getElementById("fileSelectedBox");
+      const fileNameEl = document.getElementById("fileSelectedName");
+      const fileSizeEl = document.getElementById("fileSelectedSize");
+      const removeFileBtn = document.getElementById("removeFileBtn");
+
+      if (dropzone && fileInput) {
+        dropzone.addEventListener("click", (e) => {
+          if (e.target !== removeFileBtn) fileInput.click();
+        });
+
+        dropzone.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          dropzone.classList.add("dragover");
+        });
+
+        dropzone.addEventListener("dragleave", () => {
+          dropzone.classList.remove("dragover");
+        });
+
+        dropzone.addEventListener("drop", (e) => {
+          e.preventDefault();
+          dropzone.classList.remove("dragover");
+          if (e.dataTransfer.files?.length) {
+            fileInput.files = e.dataTransfer.files;
+            updateFileDisplay(e.dataTransfer.files[0]);
+          }
+        });
+
+        fileInput.addEventListener("change", () => {
+          if (fileInput.files?.length) {
+            updateFileDisplay(fileInput.files[0]);
+          }
+        });
+
+        removeFileBtn?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          fileInput.value = "";
+          fileBox.classList.remove("active");
+        });
+
+        function updateFileDisplay(file) {
+          if (!file) return;
+          fileNameEl.textContent = file.name;
+          const sizeInKb = (file.size / 1024).toFixed(1);
+          fileSizeEl.textContent = sizeInKb + " KB";
+          fileBox.classList.add("active");
+        }
+      }
+
+      // Live Clock
+      const clockEl = document.querySelector("[data-live-clock]");
+      function updateClock() {
+        if (clockEl) {
+          clockEl.textContent = new Date().toLocaleTimeString();
+        }
+      }
+      setInterval(updateClock, 1000);
+      updateClock();
+
+      // Logout handling
+      document.getElementById("adminLogoutBtn")?.addEventListener("click", () => {
+        localStorage.removeItem("examguard_token");
+        localStorage.removeItem("examguard_admin_user");
+        window.location.href = "login.html";
+      });
+    });
+  </script>
+</body>
+
 </html>

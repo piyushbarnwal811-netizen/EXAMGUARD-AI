@@ -177,9 +177,12 @@
         pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 SEB Strict</span>' : "",
         pc.block_mobile ? '<span class="portal-badge danger">💻 PC Only</span>' : "",
       ].filter(Boolean).join(" ");
+      const winText = (ex.starts_at || ex.ends_at)
+        ? `<br><small class="muted">🕒 ${ex.starts_at ? new Date(ex.starts_at).toLocaleString() : "Now"} → ${ex.ends_at ? new Date(ex.ends_at).toLocaleString() : "Open"}</small>`
+        : "";
       return `
       <tr>
-        <td><strong>${esc(ex.title)}</strong><br><small class="muted"><code>${esc(ex.slug)}</code></small></td>
+        <td><strong>${esc(ex.title)}</strong><br><small class="muted"><code>${esc(ex.slug)}</code></small>${winText}</td>
         <td>${esc(ex.exam_type)} · ${esc(ex.exam_mode)}<br>${secBadges}</td>
         <td>${ex.duration_minutes}m · Pass:${ex.passing_marks} · Neg:${ex.negative_marking}</td>
         <td><span class="portal-badge ${ex.status === "LIVE" ? "ok" : ""}">${esc(ex.status)}</span></td>
@@ -373,6 +376,12 @@
     document.getElementById("instExamManageForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
+      const startsIso = f.starts_at?.value ? new Date(f.starts_at.value).toISOString() : null;
+      const endsIso = f.ends_at?.value ? new Date(f.ends_at.value).toISOString() : null;
+      if (startsIso && endsIso && new Date(endsIso) <= new Date(startsIso)) {
+        P.showToast("End / Last Time must be strictly after Start Window.", "warning");
+        return;
+      }
       await P.apiFetch("/admin/exams", {
         method: "POST",
         body: JSON.stringify({
@@ -380,6 +389,8 @@
           exam_mode: f.exam_mode.value,
           exam_type: f.exam_type.value,
           duration_minutes: Number(f.duration_minutes.value || 60),
+          starts_at: startsIso,
+          ends_at: endsIso,
           passing_marks: Number(f.passing_marks.value || 0),
           negative_marking: Number(f.negative_marking.value || 0),
           max_attempts: Number(f.max_attempts.value || 1),

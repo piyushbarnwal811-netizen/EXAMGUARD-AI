@@ -85,6 +85,33 @@
   let lastCapturedThumbnail = null;
   let currentTrustScore = 100;
   let latestViolation = null;
+  const autoWarningCooldowns = new Map();
+
+  const AUTO_WARNING_MESSAGES = {
+    MOBILE_PHONE_DETECTED: "Warning! Secondary mobile phone detected. Put away all unauthorized devices immediately.",
+    MOBILE_DEVICE_DETECTED: "Warning! Unauthorized mobile device detected.",
+    MULTIPLE_FACES: "Warning! Multiple people detected in your webcam. Only the candidate may remain in view.",
+    LOOKING_AWAY: "Warning! Keep your eyes centered on the exam screen.",
+    FACE_MISSING: "Warning! Your face is not visible in the camera. Please sit centered in front of the webcam.",
+    SCREENSHOT_ATTEMPT: "Warning! Screenshot or screen capture is strictly prohibited and has been logged.",
+    TAB_SWITCH: "Warning! Tab switching detected. Stay strictly inside the exam window.",
+    WINDOW_BLUR: "Warning! Do not leave or click outside the exam window.",
+    FULLSCREEN_EXIT: "Warning! Fullscreen mode is required. Return to fullscreen immediately.",
+    COPY_PASTE: "Warning! Copying or pasting is disabled during the examination.",
+    BACK_NAVIGATION: "Warning! Back navigation is disabled during the exam.",
+    BLOCKED_KEY: "Warning! Restricted keyboard shortcut detected.",
+  };
+
+  function triggerAutoWarning(violationType) {
+    const key = String(violationType || "").toUpperCase();
+    const message = AUTO_WARNING_MESSAGES[key];
+    if (!message) return;
+    const now = Date.now();
+    const prev = autoWarningCooldowns.get(key) || 0;
+    if (now - prev < 8000) return;
+    autoWarningCooldowns.set(key, now);
+    handleAudioAlert({ message, autoTriggered: true, violationType: key });
+  }
 
   // Global Accessor for Proctoring Engine to update Trust Score and Violations
   window.ExamGuardInvigilatorClient = {
@@ -117,6 +144,9 @@
 
       // Push immediately to Live Cockpit via open WebSocket
       sendHeartbeat();
+
+      // Automatically play voice & visual warning on the candidate's device (no manual admin click needed)
+      triggerAutoWarning(violationType);
 
       // Also sync to /v1/proctor/violation-log so backend trustScore & SSE/WS stay authoritative
       try {
@@ -219,10 +249,18 @@
     }
   }
 
-  // Interventions: Audio Warning
+  // Interventions: Audio Warning (supports both manual invigilator warnings and automatic violation warnings)
+  const playedAlerts = new Map();
   function handleAudioAlert(payload) {
     const message = payload.message || "Please remain focused and keep your eyes centered on the screen.";
-    console.warn("[ExamGuard WS] Remote Invigilator Audio Alert:", message);
+    if (payload.autoTriggered) {
+      const dedupeKey = String(payload.violationType || message);
+      const now = Date.now();
+      const prev = playedAlerts.get(dedupeKey) || 0;
+      if (now - prev < 6000) return;
+      playedAlerts.set(dedupeKey, now);
+    }
+    console.warn("[ExamGuard WS] Invigilator Audio Alert:", message);
 
     // 1. Play real audio if provided
     if (payload.audioBase64) {

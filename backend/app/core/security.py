@@ -267,3 +267,106 @@ def enforce_exam_device_and_browser_policy(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="STRICT_SEB_REQUIRED: Safe Exam Browser (SEB) is compulsory for this exam.",
             )
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def validate_exam_schedule_bounds(
+    starts_at: datetime | None,
+    ends_at: datetime | None,
+) -> tuple[datetime | None, datetime | None]:
+    sa = _as_utc(starts_at)
+    ea = _as_utc(ends_at)
+    if sa and ea and ea <= sa:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Exam end time must be strictly after start time.",
+        )
+    return sa, ea
+
+
+def get_exam_schedule_state(
+    exam_obj: Any,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    now = now_utc or datetime.now(timezone.utc)
+    sa = _as_utc(getattr(exam_obj, "starts_at", None))
+    ea = _as_utc(getattr(exam_obj, "ends_at", None))
+    raw_status = str(getattr(exam_obj, "status", "LIVE") or "LIVE").upper()
+
+    if raw_status in {"CANCELLED", "ARCHIVED", "ENDED", "DRAFT"}:
+        return {
+            "allowed": False,
+            "state": raw_status,
+            "starts_at": sa.isoformat() if sa else None,
+            "ends_at": ea.isoformat() if ea else None,
+            "server_time": now.isoformat(),
+            "seconds_until_start": 0,
+            "seconds_until_end": 0,
+            "detail": f"Examination is not active (status: {raw_status}).",
+        }
+
+    if raw_status == "SCHEDULED" and sa is None:
+        return {
+            "allowed": False,
+            "state": "NOT_STARTED",
+            "starts_at": None,
+            "ends_at": ea.isoformat() if ea else None,
+            "server_time": now.isoformat(),
+            "seconds_until_start": 0,
+            "seconds_until_end": 0,
+            "detail": "EXAM_NOT_STARTED: Exam abhi start nahi hua hai. Kripya scheduled time par try karein.",
+        }
+
+    if sa and now < sa:
+        wait_secs = max(1, int((sa - now).total_seconds()))
+        return {
+            "allowed": False,
+            "state": "NOT_STARTED",
+            "starts_at": sa.isoformat(),
+            "ends_at": ea.isoformat() if ea else None,
+            "server_time": now.isoformat(),
+            "seconds_until_start": wait_secs,
+            "seconds_until_end": max(0, int((ea - now).total_seconds())) if ea else 0,
+            "detail": f"EXAM_NOT_STARTED: Exam abhi start nahi hua hai. Scheduled start time: {sa.isoformat()}.",
+        }
+
+    if ea and now > ea:
+        return {
+            "allowed": False,
+            "state": "ENDED",
+            "starts_at": sa.isoformat() if sa else None,
+            "ends_at": ea.isoformat() if ea else None,
+            "server_time": now.isoformat(),
+            "seconds_until_start": 0,
+            "seconds_until_end": 0,
+            "detail": f"EXAM_ENDED: Exam ka scheduled time khatam ho chuka hai. Closed at: {ea.isoformat()}.",
+        }
+
+    return {
+        "allowed": True,
+        "state": "OPEN",
+        "starts_at": sa.isoformat() if sa else None,
+        "ends_at": ea.isoformat() if ea else None,
+        "server_time": now.isoformat(),
+        "seconds_until_start": 0,
+        "seconds_until_end": max(0, int((ea - now).total_seconds())) if ea else None,
+        "detail": None,
+    }
+
+
+def enforce_exam_schedule_window(
+    exam_obj: Any,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    state = get_exam_schedule_state(exam_obj, now_utc=now_utc)
+    if not state["allowed"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=state["detail"] or "Examination is outside its scheduled window.",
+        )
+    return state

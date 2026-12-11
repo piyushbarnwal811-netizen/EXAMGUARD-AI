@@ -18,6 +18,7 @@ from app.core.security import (
     hash_secret,
     require_admin,
     require_tenant_institute_id,
+    validate_exam_schedule_bounds,
 )
 
 
@@ -815,6 +816,13 @@ async def create_institute_exam(
     if payload.max_attempt_questions is not None:
         proctor_cfg["max_attempt_questions"] = payload.max_attempt_questions
 
+    sa, ea = validate_exam_schedule_bounds(payload.starts_at, payload.ends_at)
+    effective_status = (
+        "SCHEDULED"
+        if (sa and sa > datetime.now(timezone.utc) and payload.status == "LIVE")
+        else payload.status
+    )
+
     exam = Exam(
         institute_id=inst_id,
         slug=slug,
@@ -836,10 +844,10 @@ async def create_institute_exam(
         proctor_config_json=json.dumps(proctor_cfg),
         instructions=payload.instructions,
         enrollment_mode=payload.enrollment_mode,
-        status=payload.status,
+        status=effective_status,
         results_published=payload.results_published,
-        starts_at=payload.starts_at,
-        ends_at=payload.ends_at,
+        starts_at=sa,
+        ends_at=ea,
     )
     db.add(exam)
     await db.flush()
@@ -900,11 +908,12 @@ async def update_institute_exam(
     exam.randomize_options = payload.randomize_options
     exam.proctor_config_json = json.dumps(payload.proctor_config)
     exam.instructions = payload.instructions
+    sa, ea = validate_exam_schedule_bounds(payload.starts_at, payload.ends_at)
     exam.enrollment_mode = payload.enrollment_mode
     exam.status = payload.status
     exam.results_published = payload.results_published
-    exam.starts_at = payload.starts_at
-    exam.ends_at = payload.ends_at
+    exam.starts_at = sa
+    exam.ends_at = ea
     await db.commit()
     return {"id": exam.id, "title": exam.title, "status": exam.status}
 

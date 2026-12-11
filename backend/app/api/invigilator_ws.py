@@ -192,6 +192,49 @@ class RealtimeInvigilatorHub:
 
 hub = RealtimeInvigilatorHub()
 
+AUTO_WARNING_MESSAGES: dict[str, str] = {
+    "MOBILE_PHONE_DETECTED": "Warning: Mobile phone or electronic device detected. Keep devices away from the exam area immediately.",
+    "MOBILE_DEVICE_DETECTED": "Warning: Mobile phone or electronic device detected. Keep devices away from the exam area immediately.",
+    "SECONDARY_PHONE_CHEATING": "Warning: Secondary mobile device detected. Remove unauthorized devices immediately.",
+    "MULTIPLE_FACES": "Warning: Multiple faces detected in your camera view. Ensure you are alone in the room.",
+    "LOOKING_AWAY": "Warning: Please keep your eyes and face focused on the exam screen.",
+    "FACE_MISSING": "Warning: Your face is not visible to the camera. Please remain clearly seated in front of your webcam.",
+    "SCREENSHOT_ATTEMPT": "Warning: Screenshot or screen capture is strictly prohibited during this exam.",
+    "TAB_SWITCH": "Warning: Tab switching is not allowed. Stay on the exam tab.",
+    "WINDOW_BLUR": "Warning: Do not switch applications or windows during the exam.",
+    "FULLSCREEN_EXIT": "Warning: Fullscreen mode is mandatory. Please return to fullscreen immediately.",
+    "COPY_PASTE": "Warning: Copy and paste is disabled during this exam.",
+    "BACK_NAVIGATION": "Warning: Browser navigation away from the exam is not permitted.",
+    "BLOCKED_KEY": "Warning: Restricted keyboard shortcut detected. Focus on the exam.",
+}
+
+
+async def dispatch_auto_warning(
+    *,
+    exam_id: str,
+    session_id: str,
+    violation_type: str,
+    message: str | None = None,
+) -> tuple[bool, str]:
+    """Build an automatic spoken/visual warning for a violation and push it over WS."""
+    vtype = (violation_type or "").strip().upper()
+    resolved_msg = message or AUTO_WARNING_MESSAGES.get(
+        vtype,
+        f"Warning: {vtype.replace('_', ' ').title() or 'Exam rule violation'} detected. Please focus on your exam.",
+    )
+    await hub.send_to_candidate(
+        exam_id or "ALL",
+        session_id,
+        {
+            "type": "TRIGGER_AUDIO_ALERT",
+            "sessionId": session_id,
+            "message": resolved_msg,
+            "autoTriggered": True,
+            "violationType": vtype,
+        },
+    )
+    return True, resolved_msg
+
 
 def _authenticate_ws_claims(
     ticket: str | None,

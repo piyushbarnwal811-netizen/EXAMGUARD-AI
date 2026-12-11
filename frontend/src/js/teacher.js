@@ -235,6 +235,12 @@
     document.getElementById("tExamForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
+      const startsIso = f.starts_at?.value ? new Date(f.starts_at.value).toISOString() : null;
+      const endsIso = f.ends_at?.value ? new Date(f.ends_at.value).toISOString() : null;
+      if (startsIso && endsIso && new Date(endsIso) <= new Date(startsIso)) {
+        P.showToast("End / Last Time must be strictly after Start Window.", "warning");
+        return;
+      }
       await P.apiFetch("/teacher/exams", {
         method: "POST",
         body: JSON.stringify({
@@ -243,6 +249,8 @@
           exam_type: f.exam_type.value,
           batch_id: f.batch_id.value ? Number(f.batch_id.value) : null,
           duration_minutes: Number(f.duration_minutes.value || 60),
+          starts_at: startsIso,
+          ends_at: endsIso,
           passing_marks: Number(f.passing_marks.value || 0),
           negative_marking: Number(f.negative_marking.value || 0),
           status: f.status.value,
