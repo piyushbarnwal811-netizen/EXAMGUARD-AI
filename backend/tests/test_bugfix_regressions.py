@@ -572,17 +572,22 @@ def test_batch_answer_submit_50_and_duplicate_roll_no_across_institutes(client):
     assert end_json["result"]["wrong_count"] == 0
     assert end_json["result"]["percentage"] == 100.0
     assert end_json["result"]["passed"] is True
+    assert len(end_json["result"]["question_breakdown"]) == 50
+    assert end_json["result"]["question_breakdown"][0]["status"] == "CORRECT"
+    assert end_json["result"]["question_breakdown"][0]["your_option"] == "A"
 
     status_after = client.get("/api/exam/session-status", headers=stu1_hdr).json()
     assert status_after["is_submitted"] is True
     assert status_after["result"]["score"] == end_json["result"]["score"]
 
-    # Re-entering same submitted exam must return 409, NOT re-open the exam
+    # Re-entering same submitted exam must return 409 AND still return instant result scorecard!
     reopen = client.post(
         "/api/auth/coaching-candidate-onboard",
         json={"name": "Rohan Alpha", "roll_no": "01", "coaching_name": "Institute Alpha Roll", "exam_id": pub1["slug"]},
     )
     assert reopen.status_code == 409
+    assert reopen.json()["result"]["correct_count"] == 50
+    assert len(reopen.json()["result"]["question_breakdown"]) == 50
 
     # Both Alpha and Beta see their own "01" student submission!
     subs1 = client.get(f"/api/exam/admin/coaching-submissions?exam_id={pub1['exam_id']}", headers=h1).json()
@@ -774,6 +779,23 @@ def test_scheduled_exam_window_enforcement(client):
     st_hdr = {"Authorization": f"Bearer {ok_try.json()['access_token']}"}
     sess_status = client.get("/api/exam/session-status", headers=st_hdr).json()
     assert 0 < sess_status["remaining_seconds"] <= 605
+    assert sess_status["exam_slug"] == open_pub["slug"]
+
+    # 5. Two different candidates in the SAME institute entering the SAME roll_no must NOT overwrite each other's name/result!
+    s_anurag = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Anurag Tiwari", "roll_no": "10", "coaching_name": "Schedule Enforce Inst", "exam_id": open_pub["slug"]},
+    )
+    assert s_anurag.status_code == 200, s_anurag.text
+    s_ravi = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Ravi Kumar", "roll_no": "10", "coaching_name": "Schedule Enforce Inst", "exam_id": open_pub["slug"]},
+    )
+    assert s_ravi.status_code == 200, s_ravi.text
+    subs = client.get(f"/api/exam/admin/coaching-submissions?exam_id={open_pub['exam_id']}", headers=adm_hdr).json()
+    names = [row["name"] for row in subs]
+    assert "Anurag Tiwari" in names
+    assert "Ravi Kumar" in names
 
 
 

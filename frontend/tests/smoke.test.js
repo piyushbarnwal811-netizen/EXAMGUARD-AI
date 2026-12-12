@@ -292,6 +292,11 @@ test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and i
   assert.match(mcqHtml, /examguard_completed_/);
   assert.match(mcqHtml, /Instant Exam Result/);
   assert.match(mcqHtml, /endData\.result/);
+  assert.match(mcqHtml, /btnToggleResultBreakdown/);
+  assert.match(mcqHtml, /question_breakdown/);
+  assert.match(mcqHtml, /btnPrintResultCard/);
+  assert.match(mcqHtml, /examguard_token_exam_id/);
+  assert.match(mcqHtml, /data\.exam_slug/);
   assert.match(mcqHtml, /examScheduleGateBanner/);
   assert.match(mcqHtml, /syncExamScheduleGate/);
   const adminHtml = read("src/pages/admin.html");

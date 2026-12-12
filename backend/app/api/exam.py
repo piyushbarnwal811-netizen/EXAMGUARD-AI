@@ -171,6 +171,15 @@ def effective_paper_target(paper_questions: list[Question], max_attempt: int | N
     return total_cnt, round(sum(float(q.marks) for q in paper_questions), 2)
 
 
+def _option_text_map(q: Question) -> dict[str, str]:
+    return {
+        "A": str(q.option_a or ""),
+        "B": str(q.option_b or ""),
+        "C": str(q.option_c or ""),
+        "D": str(q.option_d or ""),
+    }
+
+
 async def compute_session_mcq_result(
     db: AsyncSession,
     sess: ExamSession,
@@ -234,6 +243,44 @@ async def compute_session_mcq_result(
         else:
             earned += float(q.marks) if is_right else -float(q.negative_marks or 0.0)
 
+    question_breakdown: list[dict[str, Any]] = []
+    source_questions = paper_questions if paper_questions else [q for _, q in sess_resps]
+    for q_idx, q in enumerate(source_questions, start=1):
+        opt_map = _option_text_map(q)
+        cor = (q.correct_option or "").strip().upper()
+        pair = dedup.get(q.id)
+        if pair:
+            r, _ = pair
+            sel = (r.selected_option or "").strip().upper()
+            is_right = sel == cor
+            question_breakdown.append(
+                {
+                    "q_no": q_idx,
+                    "question_id": q.id,
+                    "question": (q.question_text or "")[:240],
+                    "your_option": sel,
+                    "your_text": opt_map.get(sel, ""),
+                    "correct_option": cor,
+                    "correct_text": opt_map.get(cor, ""),
+                    "is_correct": is_right,
+                    "status": "CORRECT" if is_right else "WRONG",
+                }
+            )
+        else:
+            question_breakdown.append(
+                {
+                    "q_no": q_idx,
+                    "question_id": q.id,
+                    "question": (q.question_text or "")[:240],
+                    "your_option": None,
+                    "your_text": "",
+                    "correct_option": cor,
+                    "correct_text": opt_map.get(cor, ""),
+                    "is_correct": False,
+                    "status": "SKIPPED",
+                }
+            )
+
     total_q = target_q_cnt if target_q_cnt > 0 else len(sess_resps)
     unanswered_cnt = max(0, total_q - len(sess_resps))
     max_m = target_max_m if target_max_m > 0 else sum(float(q.marks) for _, q in sess_resps)
@@ -259,6 +306,7 @@ async def compute_session_mcq_result(
         "passed": passed,
         "trust_score": round(float(sess.trust_score), 1),
         "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
+        "question_breakdown": question_breakdown,
     }
 
 
@@ -351,6 +399,7 @@ async def get_exam_session_status(
 
     return {
         "session_id": session.id,
+        "exam_slug": exam_obj.slug if exam_obj else None,
         "student_id": student_id,
         "roll_no": str(subject.get("roll_no") or ""),
         "candidate_name": str(subject.get("candidate_name") or ""),
@@ -1591,6 +1640,7 @@ async def _build_coaching_submission_rows(
 
     exam_max_attempt_cache: dict[int, int | None] = {}
     exam_title_cache: dict[int, str] = {}
+    exam_inst_cache: dict[int, int | None] = {}
     session_exam_ids = list({sess.exam_id for sess in sessions if sess and sess.exam_id})
     if target_exam_id and target_exam_id not in session_exam_ids:
         session_exam_ids.append(target_exam_id)
@@ -1601,6 +1651,7 @@ async def _build_coaching_submission_rows(
         for ex in ex_rows:
             exam_max_attempt_cache[ex.id] = _extract_max_attempt_questions(ex)
             exam_title_cache[ex.id] = ex.title
+            exam_inst_cache[ex.id] = ex.institute_id
 
     rows: list[dict] = []
     my_inst_lower = my_institute_name.strip().lower() if my_institute_name else None
@@ -1624,7 +1675,9 @@ async def _build_coaching_submission_rows(
         pairs_to_render = [(s, None) for s in students]
 
     for s, session in pairs_to_render:
-        record_inst_id = (session.institute_id if session else None) or s.institute_id
+        sess_exam_id = session.exam_id if session else target_exam_id
+        exam_inst_id = exam_inst_cache.get(sess_exam_id) if sess_exam_id else None
+        record_inst_id = (session.institute_id if session else None) or s.institute_id or exam_inst_id
         coaching_label = (session.location if session and session.location else "").strip()
 
         if tenant_id is not None:

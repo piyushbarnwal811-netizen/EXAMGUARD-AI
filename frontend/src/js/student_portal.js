@@ -70,10 +70,9 @@
           </div>
           ${ex.instructions ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">${esc(ex.instructions)}</div>` : ""}
         </div>
-        ${
-          allowStart
-            ? `<button type="button" class="button btn-sm" data-launch-exam="${ex.id}">▶ Start Exam</button>`
-            : `<span class="portal-badge">${esc(ex.status)}</span>`
+        ${allowStart
+          ? `<button type="button" class="button btn-sm" data-launch-exam="${ex.id}">▶ Start Exam</button>`
+          : `<span class="portal-badge">${esc(ex.status)}</span>`
         }
       </div>
     `;
@@ -165,7 +164,7 @@
       <tr>
         <td><strong>${esc(r.exam_title)}</strong></td>
         <td><span class="portal-badge ${r.results_published ? "ok" : "warn"}">${esc(r.status)}</span></td>
-        <td>${r.results_published ? `${r.score} / ${r.max_marks}` : "Pending release"}</td>
+        <td>${r.results_published ? `${r.score} / ${r.max_marks}<br><small class="muted">✅ ${Number(r.correct_count ?? 0)} Sahi · ❌ ${Number(r.wrong_count ?? 0)} Galat</small>` : "Pending release"}</td>
         <td>${r.results_published ? `${r.percentage}%` : "—"}</td>
         <td>${r.results_published ? `${r.trust_score}%` : "—"}</td>
         <td><small>${esc((r.submitted_at || "").slice(0, 19).replace("T", " "))}</small></td>

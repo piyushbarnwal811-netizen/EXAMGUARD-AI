@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -719,6 +720,86 @@ async def coaching_candidate_onboard(
         ).scalar_one_or_none()
 
     if exam_record is not None:
+        # Check if an existing candidate already completed (or left an open session past ends_at)
+        existing_stu = None
+        if resolved_institute_id is not None:
+            existing_stu = (
+                await db.execute(
+                    select(Student).where(
+                        Student.roll_no == roll_no,
+                        Student.institute_id == resolved_institute_id,
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+            if not existing_stu:
+                scoped_roll_chk = f"{roll_no}#I{resolved_institute_id}"[:50]
+                existing_stu = (
+                    await db.execute(
+                        select(Student).where(
+                            Student.roll_no == scoped_roll_chk,
+                            Student.institute_id == resolved_institute_id,
+                        ).limit(1)
+                    )
+                ).scalar_one_or_none()
+        if not existing_stu:
+            existing_stu = (
+                await db.execute(select(Student).where(Student.roll_no == roll_no).limit(1))
+            ).scalar_one_or_none()
+            if (
+                existing_stu
+                and resolved_institute_id is not None
+                and existing_stu.institute_id not in (None, resolved_institute_id)
+            ):
+                existing_stu = None
+
+        if existing_stu is not None:
+            old_first = re.sub(r"[^a-z0-9]", "", (existing_stu.name or "").strip().lower().split()[0]) if (existing_stu.name or "").strip() else ""
+            new_first = re.sub(r"[^a-z0-9]", "", name.strip().lower().split()[0]) if name.strip() else ""
+            same_candidate = (not old_first) or (not new_first) or (old_first == new_first)
+            if same_candidate:
+                done_sess = (
+                    await db.execute(
+                        select(ExamSession)
+                        .where(
+                            ExamSession.student_id == existing_stu.id,
+                            ExamSession.exam_id == exam_record.id,
+                            ExamSession.end_time.is_not(None),
+                        )
+                        .order_by(ExamSession.end_time.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if not done_sess and exam_record.ends_at:
+                    ea_utc = exam_record.ends_at if exam_record.ends_at.tzinfo else exam_record.ends_at.replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) > ea_utc:
+                        lingering = (
+                            await db.execute(
+                                select(ExamSession)
+                                .where(
+                                    ExamSession.student_id == existing_stu.id,
+                                    ExamSession.exam_id == exam_record.id,
+                                    ExamSession.end_time.is_(None),
+                                )
+                                .order_by(ExamSession.start_time.desc())
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                        if lingering:
+                            lingering.end_time = ea_utc
+                            await db.commit()
+                            done_sess = lingering
+                if done_sess is not None:
+                    from app.api.exam import compute_session_mcq_result
+
+                    done_result = await compute_session_mcq_result(db, done_sess, exam_record)
+                    return JSONResponse(
+                        status_code=status.HTTP_409_CONFLICT,
+                        content={
+                            "detail": "Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain (Exam already completed).",
+                            "result": done_result,
+                        },
+                    )
+
         enforce_exam_schedule_window(exam_record)
 
     duration_minutes = exam_record.duration_minutes if exam_record else 60
@@ -761,6 +842,21 @@ async def coaching_candidate_onboard(
                 roll_no = f"{roll_no}#I{resolved_institute_id}"[:50]
         elif resolved_institute_id is None:
             student = existing_global_roll
+
+    # Prevent a different candidate inside the same institute from overwriting an existing student's name/session when both type the same roll number
+    if student is not None:
+        old_first = re.sub(r"[^a-z0-9]", "", (student.name or "").strip().lower().split()[0]) if (student.name or "").strip() else ""
+        new_first = re.sub(r"[^a-z0-9]", "", name.strip().lower().split()[0]) if name.strip() else ""
+        if old_first and new_first and old_first != new_first:
+            has_any_session = (
+                await db.execute(
+                    select(ExamSession.id).where(ExamSession.student_id == student.id).limit(1)
+                )
+            ).scalar_one_or_none()
+            if has_any_session is not None:
+                roll_no = f"{roll_no}-{secrets.token_hex(2).upper()}"[:50]
+                email = contact if "@" in contact else f"{roll_no.lower()}@student.examguard.ai"
+                student = None
 
     if not student:
         # Guard against duplicate emails across two different roll numbers
@@ -810,9 +906,15 @@ async def coaching_candidate_onboard(
         await db.execute(select(ExamSession).where(*dup_filters).limit(1))
     ).scalar_one_or_none()
     if completed_session:
-        raise HTTPException(
+        from app.api.exam import compute_session_mcq_result
+
+        completed_result = await compute_session_mcq_result(db, completed_session, exam_record)
+        return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain (Exam already completed).",
+            content={
+                "detail": "Aapka exam pehle hi submit ho chuka hai. Duplicate attempts allowed nahi hain (Exam already completed).",
+                "result": completed_result,
+            },
         )
 
     # Session reuse: only reuse an unfinished session belonging to THIS exam
