@@ -275,6 +275,8 @@ test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and i
 
   assert.match(screenshotGuard, /egPrivacyVeil/);
   assert.match(screenshotGuard, /SCREENSHOT_ATTEMPT/);
+  assert.match(screenshotGuard, /getDisplayMedia/);
+  assert.match(screenshotGuard, /touches\.length >= 3/);
   assert.match(mcqHtml, /screenshot_guard\.js/);
   assert.match(examHtml, /screenshot_guard\.js/);
   assert.match(proctorAi, /for \(const delegate of \["GPU", "CPU"\]\)/);

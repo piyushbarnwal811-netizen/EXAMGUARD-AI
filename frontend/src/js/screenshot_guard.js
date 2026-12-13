@@ -176,20 +176,50 @@
     }, true);
 
     // Hide questions immediately whenever window loses focus or hides (prevents background screenshot / app-switcher leak)
+    let lastBlurAt = 0;
     window.addEventListener("blur", () => {
       if (!isExamRunning()) return;
+      lastBlurAt = Date.now();
       ensureVeil().classList.add("visible");
     });
 
     window.addEventListener("focus", () => {
       const veil = document.getElementById("egPrivacyVeil");
+      const elapsed = lastBlurAt ? Date.now() - lastBlurAt : 0;
+      if (lastBlurAt && elapsed > 0 && elapsed < 2500 && isExamRunning()) {
+        // Brief focus steal (<2.5s) is characteristic of Snipping Tool / OS screenshot overlay
+        triggerPrivacyBlackout("SCREENSHOT_ATTEMPT", 2200, true);
+      }
       if (veil && veil.classList.contains("visible")) {
         clearTimeout(veilHideTimer);
         veilHideTimer = setTimeout(() => {
           veil.classList.remove("visible");
-        }, 450);
+        }, 1200);
       }
     });
+
+    // Block Android 3-finger swipe screenshot gesture during active exam
+    const handleMultiTouch = (e) => {
+      if (!isExamRunning()) return;
+      if (e.touches && e.touches.length >= 3) {
+        e.preventDefault?.();
+        triggerPrivacyBlackout("SCREENSHOT_ATTEMPT", 3000, true);
+      }
+    };
+    document.addEventListener("touchstart", handleMultiTouch, { passive: false, capture: true });
+    document.addEventListener("touchmove", handleMultiTouch, { passive: false, capture: true });
+
+    // Prevent web screen-recording / getDisplayMedia capture during exam
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function") {
+      const origGetDisplayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getDisplayMedia = function () {
+        if (isExamRunning()) {
+          triggerPrivacyBlackout("SCREENSHOT_ATTEMPT", 3000, true);
+          return Promise.reject(new DOMException("Screen capture is disabled during proctored exam.", "NotAllowedError"));
+        }
+        return origGetDisplayMedia.apply(navigator.mediaDevices, arguments);
+      };
+    }
 
     document.addEventListener("visibilitychange", () => {
       if (!isExamRunning()) return;
@@ -200,7 +230,7 @@
         clearTimeout(veilHideTimer);
         veilHideTimer = setTimeout(() => {
           veil.classList.remove("visible");
-        }, 500);
+        }, 900);
       }
     });
   }
