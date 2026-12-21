@@ -14,29 +14,24 @@
   <link rel="stylesheet" href="../css/style.css" />
 </head>
 <body class="exam-body-layout">
-  <!-- SEB CHECK GATE -->
+  <!-- EXAMGUARD BROWSER CHECK GATE -->
   <div id="sebGate" style="max-width:680px;margin:60px auto;padding:16px;">
     <div class="seb-gate-modern exam-hero-card">
-      <div class="hero-shield-badge">🔒 Safe Exam Browser Required</div>
+      <div class="hero-shield-badge">🔒 ExamGuard Browser Required</div>
       <h1 class="gradient-title" style="font-size:2.2rem;margin:16px 0 8px;">Secure Exam Verification</h1>
       <p class="muted" id="gateMsg" style="max-width:520px;margin:0 auto 26px;line-height:1.6;font-size:0.95rem;">
-        This assessment requires a verified lockdown environment to protect institutional test integrity.
+        This assessment requires ExamGuard Browser to protect institutional test integrity.
       </p>
       
       <div class="seb-action-stack">
         <button id="launchSEB" class="btn-glow" style="padding:15px 24px;font-size:1rem;width:100%;">
-          🚀 Open in Safe Exam Browser
+          🚀 Launch in ExamGuard Browser
         </button>
-        <div class="seb-btn-grid">
-          <a id="downloadSebConfig" class="button button-secondary" href="#" style="padding:12px 18px;text-align:center;">
-            ⬇️ Config (.seb)
-          </a>
-          <a id="downloadSafeBrowser" class="button button-secondary" href="#" style="padding:12px 18px;text-align:center;">
-            💻 Safe Browser (.exe)
-          </a>
-        </div>
+        <a id="downloadSafeBrowser" class="button button-secondary" href="https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe" target="_blank" rel="noopener" style="padding:12px 18px;text-align:center;width:100%;">
+          ⬇️ Download ExamGuard Browser (.exe)
+        </a>
         <p class="muted" style="font-size:12px;margin:8px 0 0;line-height:1.4;">
-          After downloading, double-click the <code>.seb</code> configuration file to automatically launch your verified proctored session.
+          Install ExamGuard Browser once, then click <strong>Launch in ExamGuard Browser</strong> above to start your exam directly.
         </p>
         <button id="continueNormal" type="button" class="link-subtle-bypass">
           Continue in standard browser mode (Proctored with Fullscreen Lockdown)
@@ -71,18 +66,14 @@
   <script src="../js/mobile_lockdown.js"></script>
   <script src="../js/main.js"></script>
   <script>
-    const apiBase = window.EXAMGUARD_API_BASE || "https://examguard-ai-317p.onrender.com/api";
+    const EXAMGUARD_DOWNLOAD_URL = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
     const token = new URLSearchParams(location.search).get('token') || new URLSearchParams(location.search).get('invite');
     document.getElementById('tokenInfo').textContent = token ? 'Token: ' + token.slice(0,12)+'...' : 'Token missing! Please open the fresh link from your email.';
-    document.getElementById('downloadSafeBrowser').href = `${apiBase}/download/safe-browser`;
-    
-    if(token){
-      document.getElementById('downloadSebConfig').href = `${apiBase}/download/seb-config?token=${encodeURIComponent(token)}`;
-    }
+    document.getElementById('downloadSafeBrowser').href = EXAMGUARD_DOWNLOAD_URL;
 
     function isSEB(){
-      const ua = navigator.userAgent;
-      return /SEB|SafeExamBrowser/i.test(ua) || !!window.SafeExamBrowser || !!window.seb;
+      const ua = navigator.userAgent || "";
+      return ua.includes("ExamGuardBrowser/1.0");
     }
     const urlParams = new URLSearchParams(location.search);
     const strictModeRequired = ["1", "true", "yes"].includes((urlParams.get("strict_mode") || "").toLowerCase());
@@ -110,29 +101,26 @@
         contBtn.disabled = true;
       }
       if (isMobileDevice) {
-        showGate('🚫 Strict Mode Exam: Mobile & Tablet devices are BLOCKED. Please open this invite link on a Windows/Mac Laptop or Desktop inside Safe Exam Browser.');
+        showGate('🚫 Strict Mode Exam: Mobile & Tablet devices are BLOCKED. Please open this invite link on a Windows Laptop or Desktop inside ExamGuard Browser.');
         const stack = document.querySelector('.seb-action-stack');
         if (stack) stack.style.display = 'none';
       } else if (isSEB()) {
         showExam();
       } else {
-        showGate('🔒 Strict Mode Exam: Safe Exam Browser (SEB) is COMPULSORY. Normal browsers and mobile phones are blocked.');
+        showGate('🔒 Compulsory Mode: ExamGuard Browser is required. Normal browsers (Chrome/Edge) and mobile phones are blocked.');
       }
     } else if(isSEB() || isMobileDevice){
       showExam();
     } else {
-      showGate('Safe Exam Browser is required. Please download the config or launch SEB below.');
+      showGate('ExamGuard Browser is recommended. Launch ExamGuard Browser or download the installer below.');
     }
 
     document.getElementById('launchSEB').addEventListener('click', () => {
-      if(!token){ alert('Session token missing!'); return; }
-      const frontendHost = location.host;
-      const strictSuffix = strictModeRequired ? '&strict_mode=1' : '';
-      const sebUrl = `sebs://${frontendHost}/src/pages/student-exam.html?token=${encodeURIComponent(token)}${strictSuffix}`;
-      window.location.href = sebUrl;
+      const protocolUrl = `examguard://open?url=${encodeURIComponent(window.location.href)}`;
+      window.location.href = protocolUrl;
       setTimeout(()=> {
         if(!document.hidden){
-          showGate('SEB not detected. Please install Safe Exam Browser and open the .seb configuration file.');
+          showGate('ExamGuard Browser was not detected. Please download and install ExamGuard Browser (.exe) below, then click Launch again.');
         }
       }, 1500);
     });
@@ -143,11 +131,6 @@
         showExam();
         window.ExamGuardStartInvite?.();
       }
-    });
-
-    document.getElementById('downloadSafeBrowser').addEventListener('click', (e)=>{
-      e.preventDefault();
-      window.location.href = `${apiBase}/download/safe-browser`;
     });
   </script>
 </body>

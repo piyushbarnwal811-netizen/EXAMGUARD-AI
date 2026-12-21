@@ -102,7 +102,7 @@
     document.getElementById("tExamsBody").innerHTML = list.map((ex) => {
       const pc = ex.proctor_config || {};
       const badges = [
-        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 SEB Strict</span>' : "",
+        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 ExamGuard Browser</span>' : "",
         pc.block_mobile ? '<span class="portal-badge danger">💻 PC Only</span>' : "",
       ].filter(Boolean).join(" ");
       return `
@@ -229,7 +229,7 @@
       if (!f) return;
       if (f.strict_safe_browser) f.strict_safe_browser.checked = true;
       if (f.block_mobile) f.block_mobile.checked = true;
-      P.showToast("Strict Mode selected: SEB Compulsory + Mobile Blocked.", "warning");
+      P.showToast("Strict Mode selected: ExamGuard Browser Compulsory + Mobile Blocked.", "warning");
     });
 
     document.getElementById("tExamForm").addEventListener("submit", async (e) => {

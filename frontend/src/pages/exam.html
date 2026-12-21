@@ -63,29 +63,24 @@
       </section>
     </div>
 
-    <!-- Modern SEB Gate Overlay -->
+    <!-- Modern ExamGuard Browser Gate Overlay -->
     <div id="sebGate" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(5,9,18,0.94);align-items:center;justify-content:center;padding:24px;backdrop-filter:blur(28px);">
       <div class="seb-gate-modern">
         <div class="hero-shield-badge">🔒 Secure Environment Verification</div>
-        <h1 class="gradient-title">Safe Exam Browser Required</h1>
+        <h1 class="gradient-title">ExamGuard Browser Required</h1>
         <p class="muted" id="gateMsg" style="max-width:540px;margin:0 auto 24px;line-height:1.6;font-size:0.95rem;">
-          This proctored assessment requires a secured lockdown browser to guarantee institutional academic integrity.
+          This proctored assessment requires ExamGuard Browser to guarantee institutional academic integrity.
         </p>
         
         <div class="seb-action-stack">
           <button id="gateLaunchSEB" type="button" class="btn-glow" style="padding:15px 24px;font-size:1rem;width:100%;">
-            🚀 Open Exam in Safe Exam Browser
+            🚀 Launch in ExamGuard Browser
           </button>
-          <div class="seb-btn-grid">
-            <a id="gateDownloadSeb" href="#" class="button button-secondary" style="padding:12px 18px;text-align:center;">
-              ⬇️ Config (.seb)
-            </a>
-            <a id="gateDownloadExe" href="#" class="button button-secondary" style="padding:12px 18px;text-align:center;">
-              💻 Safe Browser (.exe)
-            </a>
-          </div>
+          <a id="gateDownloadExe" href="https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe" target="_blank" rel="noopener" class="button button-secondary" style="padding:12px 18px;text-align:center;width:100%;">
+            ⬇️ Download ExamGuard Browser (.exe)
+          </a>
           <p class="muted" style="font-size:12px;margin:8px 0 0;line-height:1.4;">
-            After downloading, double-click the <code>.seb</code> configuration file to launch your authenticated proctored session automatically.
+            Install ExamGuard Browser once, then click <strong>Launch in ExamGuard Browser</strong> to begin your proctored session automatically.
           </p>
           <button id="gateContinue" type="button" class="link-subtle-bypass">
             Continue in Standard Browser Mode (Proctoring &amp; Lockdown Enforced)
@@ -144,8 +139,8 @@
         <button type="button" data-camera-start class="btn-utility-cam" title="Start Camera">Camera</button>
         <button type="button" class="button-secondary btn-utility-cam-stop" data-camera-stop disabled title="Stop Camera" style="display:none;">Stop</button>
         <button type="button" data-location-send class="btn-utility-loc" title="Send Location" style="display:none;">Location</button>
-        <button type="button" id="downloadSafeBrowser" class="button-secondary" style="display:none;">SEB Installer</button>
-        <button type="button" id="launchSEB" class="button-secondary" style="display:none;">Launch SEB</button>
+        <button type="button" id="downloadSafeBrowser" class="button-secondary" style="display:none;">Download ExamGuard Browser (.exe)</button>
+        <button type="button" id="launchSEB" class="button-secondary" style="display:none;">Launch in ExamGuard Browser</button>
       </nav>
     </header>
 
@@ -373,65 +368,93 @@
     <script src="../js/screenshot_guard.js"></script>
     <script src="../js/lockdown.js"></script>
 
-    <!-- Client SEB & PIP Enhancer Script -->
+    <!-- Client ExamGuard Browser & PIP Enhancer Script -->
     <script>
 (function(){
   // If this is a coaching MCQ exam, redirect immediately to the mobile-optimized interface
-  const coachingParam = new URLSearchParams(location.search).get("coaching");
+  const urlParams = new URLSearchParams(location.search);
+  const coachingParam = urlParams.get("coaching");
   if (coachingParam) {
     window.location.replace("mcq-exam.html" + location.search);
     return;
   }
 
+  const EXAMGUARD_DOWNLOAD_URL = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
   const API = (localStorage.getItem("examguard_api_base") || "https://examguard-ai-317p.onrender.com/api").replace(/\/$/,"");
-  const token = new URLSearchParams(location.search).get("token") || new URLSearchParams(location.search).get("invite") || "";
+  const token = urlParams.get("token") || urlParams.get("invite") || "";
   const gate = document.getElementById("sebGate");
   const msg = document.getElementById("gateMsg");
   const tokenInfo = document.getElementById("gateTokenInfo");
-  if(tokenInfo) tokenInfo.textContent = token ? "Verified Session: "+token.slice(0,12)+"..." : "No session token - please use your email invite link";
-  const dlSeb = document.getElementById("gateDownloadSeb");
-  if(dlSeb) dlSeb.href = token ? API+"/download/seb-config?token="+encodeURIComponent(token) : API+"/download/seb-config";
+  if(tokenInfo) tokenInfo.textContent = token ? "Verified Session: "+token.slice(0,12)+"..." : "ExamGuard Browser Desktop Verification";
   const dlExe = document.getElementById("gateDownloadExe");
-  if(dlExe) dlExe.href = API+"/download/safe-browser";
-  function isSEB(){ return /SEB|SafeExamBrowser/i.test(navigator.userAgent) || !!window.SafeExamBrowser; }
+  if(dlExe) dlExe.href = EXAMGUARD_DOWNLOAD_URL;
+  function isSEB(){ return (navigator.userAgent || "").includes("ExamGuardBrowser/1.0"); }
+
+  function applyBrowserPolicy(cfg) {
+    const strictSebRequired = cfg.strict_safe_browser === true;
+    if (cfg.block_mobile === true) {
+      window.ExamGuardTracking?.blockMobileExam?.("coding_strict_gate");
+    }
+    const hasToken = !!token;
+    if((hasToken || strictSebRequired) && !isSEB()){
+      gate.style.display="flex";
+      msg.textContent = strictSebRequired
+        ? "Compulsory Mode is enabled: ExamGuard Browser is required for this assessment. Standard browsers are not permitted."
+        : "This assessment recommends ExamGuard Browser. Launch or download the desktop browser below to begin.";
+      const continueBtn = document.getElementById("gateContinue");
+      if (continueBtn) {
+        continueBtn.style.display = strictSebRequired ? "none" : "";
+      }
+    } else if(isSEB()){
+      gate.style.display="none";
+    }
+  }
+
   let examProctorCfg = {};
   try {
     examProctorCfg = JSON.parse(localStorage.getItem("examguard_proctor_config") || "{}") || {};
   } catch (_) {
     examProctorCfg = {};
   }
-  const strictSebRequired = examProctorCfg.strict_safe_browser === true;
-  if (examProctorCfg.block_mobile === true) {
-    window.ExamGuardTracking?.blockMobileExam?.("coding_strict_gate");
+  const strictModeParam = ["1", "true", "yes"].includes((urlParams.get("strict_mode") || "").toLowerCase());
+  const strictSebParam = strictModeParam || ["1", "true", "yes"].includes((urlParams.get("strict_seb") || "").toLowerCase());
+  const blockMobileParam = strictModeParam || ["1", "true", "yes"].includes((urlParams.get("block_mobile") || "").toLowerCase());
+  if (strictSebParam) examProctorCfg.strict_safe_browser = true;
+  if (blockMobileParam) examProctorCfg.block_mobile = true;
+  applyBrowserPolicy(examProctorCfg);
+
+  const examSlug = urlParams.get("exam") || urlParams.get("exam_id") || "";
+  if (examSlug) {
+    fetch(API + "/exam/coaching-exam/" + encodeURIComponent(examSlug))
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(meta){
+        if (meta && meta.proctor_config) {
+          examProctorCfg = Object.assign({}, examProctorCfg, meta.proctor_config);
+          localStorage.setItem("examguard_proctor_config", JSON.stringify(examProctorCfg));
+          applyBrowserPolicy(examProctorCfg);
+        }
+      })
+      .catch(function(){});
   }
-  const hasToken = !!token;
-  if((hasToken || strictSebRequired) && !isSEB()){
-    gate.style.display="flex";
-    msg.textContent = strictSebRequired
-      ? "Strict Mode is enabled: Safe Exam Browser is compulsory for this assessment."
-      : "This assessment requires Safe Exam Browser. Download the configuration and launcher below to begin.";
-    const continueBtn = document.getElementById("gateContinue");
-    if (continueBtn && strictSebRequired) {
-      continueBtn.style.display = "none";
-    }
-  } else if(hasToken && isSEB()){
-    gate.style.display="none";
+
+  function launchExamGuardBrowser() {
+    const protocolUrl = "examguard://open?url=" + encodeURIComponent(window.location.href);
+    window.location.href = protocolUrl;
+    setTimeout(function(){
+      if(!document.hidden){
+        msg.textContent="ExamGuard Browser was not detected. Please download and install ExamGuard Browser (.exe) below, then click Launch again.";
+      }
+    }, 1500);
   }
-  document.getElementById("gateLaunchSEB")?.addEventListener("click", function(){
-    if(!token){ alert("Session token missing! Please open the fresh link from your email."); return; }
-    const host = location.host;
-    const sebUrl = "sebs://"+host+"/exam?token="+encodeURIComponent(token);
-    window.location.href = sebUrl;
-    setTimeout(function(){ if(!document.hidden){ msg.textContent="Safe Exam Browser was not detected. Please install SEB and open the .seb file."; } }, 1500);
-  });
+
+  document.getElementById("gateLaunchSEB")?.addEventListener("click", launchExamGuardBrowser);
   document.getElementById("gateContinue")?.addEventListener("click", function(){
     if(confirm("Continuing in normal browser mode will enforce webcam AI proctoring and fullscreen monitoring. Proceed?")){
       gate.style.display="none";
     }
   });
-  document.getElementById("downloadSafeBrowser")?.addEventListener("click", function(){ window.location.href = API+"/download/safe-browser"; });
-  document.getElementById("launchSEB")?.addEventListener("click", function(){ window.location.href = token ? API+"/download/seb-config?token="+encodeURIComponent(token) : API+"/download/seb-config"; });
-  document.getElementById("gateDownloadExe")?.addEventListener("click", function(e){ e.preventDefault(); window.location.href = API+"/download/safe-browser"; });
+  document.getElementById("downloadSafeBrowser")?.addEventListener("click", function(){ window.open(EXAMGUARD_DOWNLOAD_URL, "_blank", "noopener"); });
+  document.getElementById("launchSEB")?.addEventListener("click", launchExamGuardBrowser);
 
   // Floating PIP minimize toggle
   const pipCollapseBtn = document.getElementById("togglePipCollapse");

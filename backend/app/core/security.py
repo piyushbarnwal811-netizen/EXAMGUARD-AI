@@ -234,14 +234,14 @@ _MOBILE_UA_RE = re.compile(
     r"Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile",
     re.IGNORECASE,
 )
-_SEB_UA_RE = re.compile(r"SEB|SafeExamBrowser", re.IGNORECASE)
+_SEB_UA_RE = re.compile(r"ExamGuardBrowser(?:/[\d.]+)?|SEB|SafeExamBrowser", re.IGNORECASE)
 
 
 def enforce_exam_device_and_browser_policy(
     request: Request,
     proctor_cfg: dict[str, Any] | None,
 ) -> None:
-    """Enforces per-exam strict Safe Exam Browser and mobile-device blocking rules server-side."""
+    """Enforces per-exam compulsory ExamGuard Browser and mobile-device blocking rules server-side."""
     if not proctor_cfg:
         return
 
@@ -265,7 +265,7 @@ def enforce_exam_device_and_browser_policy(
         if not (_SEB_UA_RE.search(ua) or has_seb_header):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="STRICT_SEB_REQUIRED: Safe Exam Browser (SEB) is compulsory for this exam.",
+                detail="STRICT_SEB_REQUIRED: ExamGuard Browser is compulsory for this exam.",
             )
 
 

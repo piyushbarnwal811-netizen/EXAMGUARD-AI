@@ -8,10 +8,11 @@ let resumeTimer = null;
 function checkAutoLaunchSeb() {
   const params = new URLSearchParams(window.location.search);
   if (params.get("autolaunch") !== "true") return;
+  if ((navigator.userAgent || "").includes("ExamGuardBrowser/1.0")) return;
 
-  // Attempt to launch SEB via custom protocol
-  const sebUrl = "seb://examguard-ai-317p.onrender.com/api/download/seb-config";
-  window.location.href = sebUrl;
+  // Attempt to launch ExamGuard Browser via custom protocol
+  const examGuardUrl = `examguard://open?url=${encodeURIComponent(window.location.href)}`;
+  window.location.href = examGuardUrl;
 
   // Fallback if protocol not handled
   setTimeout(() => {
@@ -22,25 +23,25 @@ function checkAutoLaunchSeb() {
     modal.className = "seb-modal-overlay";
     modal.innerHTML = `
       <div class="seb-modal" role="dialog" aria-modal="true" aria-labelledby="seb-modal-title">
-        <h2 id="seb-modal-title">Safe Exam Browser Required</h2>
-        <p>This exam can only be taken inside the Safe Exam Browser (SEB).</p>
-        <p>It looks like SEB is not installed or the protocol handler didn't launch.</p>
+        <h2 id="seb-modal-title">ExamGuard Browser Required</h2>
+        <p>This exam can only be taken inside ExamGuard Browser.</p>
+        <p>It looks like ExamGuard Browser is not installed or the protocol handler didn't launch.</p>
         <div class="seb-modal-actions">
           <a
             class="button button-primary"
-            href="https://github.com/SafeExamBrowser/seb-win-refactor/releases/download/v3.7.0.683/SEB_3.7.0.683_Setup.exe"
+            href="https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe"
             target="_blank"
             rel="noopener"
           >
-            Download SEB Installer
+            Download ExamGuard Browser (.exe)
           </a>
-          <button type="button" class="button button-secondary" data-seb-retry>Launch Exam</button>
+          <button type="button" class="button button-secondary" data-seb-retry>Launch in ExamGuard Browser</button>
         </div>
       </div>
     `;
     document.body.appendChild(modal);
     modal.querySelector("[data-seb-retry]")?.addEventListener("click", () => {
-      window.location.href = sebUrl;
+      window.location.href = examGuardUrl;
     });
   }, 2500);
 }

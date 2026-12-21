@@ -248,7 +248,7 @@ function notifyStudentReady() {
   document.dispatchEvent(new CustomEvent("examguard:student-ready"));
 }
 
-function showExamAccessGate(message = "Use the email exam link to begin. The SEB and system checks will run before the exam starts.") {
+function showExamAccessGate(message = "Use the email exam link to begin. ExamGuard Browser and system checks will run before the exam starts.") {
   const holder = qs("[data-question-list]");
   if (!holder) return;
 
@@ -2730,12 +2730,12 @@ function wireMcqStudio() {
       let instructionsLine = "⚠️ *Instructions:* Open link, enter your Name & Roll Number to start. Screen lockdown and dynamic identity watermark are active.";
       if (strictSafeBrowser || blockMobile) {
         const parts = [];
-        if (strictSafeBrowser) parts.push("Safe Exam Browser Compulsory");
+        if (strictSafeBrowser) parts.push("ExamGuard Browser Compulsory");
         if (blockMobile) parts.push("Laptop/PC Only (Mobile Blocked)");
         deviceLine = `🔒 *Security Mode:* Strict Mode Exam (${parts.join(" + ")})`;
         instructionsLine = blockMobile
-          ? "⚠️ *Instructions:* Open on a Windows/Mac Laptop or Desktop inside Safe Exam Browser (Mobile & normal browsers are blocked)."
-          : "⚠️ *Instructions:* Open inside Safe Exam Browser (SEB), enter your Name & Roll Number to start.";
+          ? "⚠️ *Instructions:* Open on a Windows Laptop or Desktop inside ExamGuard Browser (Mobile & normal browsers are blocked)."
+          : "⚠️ *Instructions:* Open inside ExamGuard Browser, enter your Name & Roll Number to start.";
       }
       const windowLine = (startsAtIso || endsAtIso)
         ? `\n🗓️ *Exam Window:* ${startsAtIso ? new Date(startsAtIso).toLocaleString() : "Now"} → ${endsAtIso ? new Date(endsAtIso).toLocaleString() : "Open"}`
@@ -3064,7 +3064,7 @@ async function initializeStudentAccess() {
   if (inviteToken) {
     if (!isExamPage) return;
     if (window.ExamGuardExamEnvironmentReady === false) {
-      setExamStatus("Open this link in Safe Exam Browser to start your exam.", "warning");
+      setExamStatus("Open this link in ExamGuard Browser to start your exam.", "warning");
       return;
     }
     await startInviteExam();

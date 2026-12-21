@@ -134,7 +134,9 @@ test("email exam links route to the one-time student exam flow", () => {
 
   assert.match(vercel, /"source": "\/exam", "destination": "\/src\/pages\/student-exam\.html"/);
   assert.match(exam, /ExamGuardExamEnvironmentReady = isSEB\(\)/);
-  assert.match(exam, /apiBase\}\/download\/seb-config\?token=/);
+  assert.match(exam, /ExamGuardBrowser\/1\.0/);
+  assert.match(exam, /examguard:\/\/open\?url=/);
+  assert.match(exam, /https:\/\/github\.com\/piyushbarnwal811-netizen\/EXAMGUARD-AI\/releases\/download\/v1\.0\.0\/ExamGuard\.Browser\.exe/);
   assert.match(main, /postJson\("\/auth\/verify-invite", \{\s*token: inviteToken/s);
 });
 

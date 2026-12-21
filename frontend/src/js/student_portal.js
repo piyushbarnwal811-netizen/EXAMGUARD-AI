@@ -11,7 +11,7 @@
   }
 
   function isSafeExamBrowser() {
-    return /SEB|SafeExamBrowser/i.test(navigator.userAgent || "") || Boolean(window.SafeExamBrowser) || Boolean(window.seb);
+    return (navigator.userAgent || "").includes("ExamGuardBrowser/1.0");
   }
 
   function showStrictSebModal(exam) {
@@ -22,28 +22,21 @@
       modal.className = "portal-modal-backdrop";
       document.body.appendChild(modal);
     }
-    const apiBase = P.resolveApiBase();
-    const token = P.getToken();
-    const sebConfigUrl = `${apiBase}/download/seb-config${token ? "?token=" + encodeURIComponent(token) : ""}`;
-    const sebExeUrl = `${apiBase}/download/safe-browser`;
-    const launchPage = exam.exam_mode === "CODING" ? "exam.html" : "mcq-exam.html";
-    const sebsUrl = `sebs://${window.location.host}/src/pages/${launchPage}?exam_id=${encodeURIComponent(exam.slug || exam.id)}`;
+    const examGuardExeUrl = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
+    const examGuardLaunchUrl = `examguard://open?url=${encodeURIComponent(window.location.href)}`;
     modal.innerHTML = `
       <div class="portal-modal">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <span class="portal-badge warn">🔒 STRICT MODE: SAFE BROWSER REQUIRED</span>
+          <span class="portal-badge warn">🔒 STRICT MODE: EXAMGUARD BROWSER REQUIRED</span>
           <button type="button" class="button-secondary btn-sm" id="stuCloseSebModal">Close</button>
         </div>
         <h3 style="margin:6px 0;">${esc(exam.title)}</h3>
         <p class="muted" style="font-size:0.86rem; line-height:1.5;">
-          This exam has <strong>Strict Safe Exam Browser Mode</strong> enabled. Standard browsers are not permitted. Launch via Safe Exam Browser below:
+          This exam has <strong>Compulsory ExamGuard Browser Mode</strong> enabled. Standard browsers are not permitted. Launch via ExamGuard Browser below:
         </p>
         <div style="display:grid; gap:10px; margin-top:14px;">
-          <a href="${esc(sebsUrl)}" class="btn-glow" style="text-align:center; padding:12px; text-decoration:none;">🚀 Open in Safe Exam Browser</a>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-            <a href="${esc(sebConfigUrl)}" class="button button-secondary btn-sm" style="text-align:center;">⬇️ Config (.seb)</a>
-            <a href="${esc(sebExeUrl)}" class="button button-secondary btn-sm" style="text-align:center;">💻 Safe Browser (.exe)</a>
-          </div>
+          <a href="${esc(examGuardLaunchUrl)}" class="btn-glow" style="text-align:center; padding:12px; text-decoration:none;">🚀 Launch in ExamGuard Browser</a>
+          <a href="${esc(examGuardExeUrl)}" target="_blank" rel="noopener" class="button button-secondary btn-sm" style="text-align:center; padding:10px;">⬇️ Download ExamGuard Browser (.exe)</a>
         </div>
       </div>
     `;
@@ -58,7 +51,7 @@
     return list.map((ex) => {
       const pc = ex.proctor_config || {};
       const badges = [
-        pc.strict_safe_browser ? '<span class="portal-badge warn" style="margin-left:6px;">🔒 Safe Browser Compulsory</span>' : "",
+        pc.strict_safe_browser ? '<span class="portal-badge warn" style="margin-left:6px;">🔒 ExamGuard Browser Compulsory</span>' : "",
         pc.block_mobile ? '<span class="portal-badge danger" style="margin-left:6px;">🚫📱 Desktop/Laptop Only</span>' : "",
       ].filter(Boolean).join(" ");
       return `

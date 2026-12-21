@@ -174,7 +174,7 @@
     document.getElementById("instExamsTableBody").innerHTML = exams.map((ex) => {
       const pc = ex.proctor_config || {};
       const secBadges = [
-        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 SEB Strict</span>' : "",
+        pc.strict_safe_browser ? '<span class="portal-badge warn">🔒 ExamGuard Browser</span>' : "",
         pc.block_mobile ? '<span class="portal-badge danger">💻 PC Only</span>' : "",
       ].filter(Boolean).join(" ");
       const winText = (ex.starts_at || ex.ends_at)

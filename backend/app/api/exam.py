@@ -1429,14 +1429,14 @@ async def publish_coaching_exam(
     if payload.strict_safe_browser or payload.block_mobile:
         policy_parts = []
         if payload.strict_safe_browser:
-            policy_parts.append("Safe Exam Browser (SEB) Compulsory")
+            policy_parts.append("ExamGuard Browser Compulsory")
         if payload.block_mobile:
             policy_parts.append("Laptop/PC Only (Mobile Blocked)")
         device_line = f"🔒 *Security Mode:* Strict Mode Exam ({' + '.join(policy_parts)})"
         instr_line = (
-            "⚠️ *Instructions:* Open link on a Laptop/Desktop using Safe Exam Browser, enter your Name & Roll Number to start. Mobile phones and normal browsers are blocked."
+            "⚠️ *Instructions:* Open link on a Windows Laptop/Desktop using ExamGuard Browser, enter your Name & Roll Number to start. Mobile phones and normal browsers are blocked."
             if payload.block_mobile
-            else "⚠️ *Instructions:* Open link in Safe Exam Browser, enter your Name & Roll Number to start."
+            else "⚠️ *Instructions:* Open link in ExamGuard Browser, enter your Name & Roll Number to start."
         )
     else:
         device_line = "📱 *Device:* 100% Mobile & PC Friendly"
