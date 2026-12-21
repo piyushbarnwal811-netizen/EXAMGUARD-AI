@@ -225,9 +225,12 @@ test("strict safe browser and mobile block options are wired across builders and
   assert.match(studentPortal, /block_mobile/);
   assert.match(mcqHtml, /showStrictSebBlockingOverlay/);
   assert.match(mcqHtml, /strict_mode/);
+  assert.match(mcqHtml, /safeexambrowser\.org\/download_en\.html/);
   assert.match(examHtml, /strictSebRequired/);
+  assert.match(examHtml, /gateLaunchOfficialSeb/);
   const studentExamHtml = read("src/pages/student-exam.html");
   assert.match(studentExamHtml, /strictModeRequired/);
+  assert.match(studentExamHtml, /launchOfficialSEB/);
 });
 
 test("platform rating prompt for owners/teachers and public ratings view are wired", () => {

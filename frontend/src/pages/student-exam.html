@@ -30,6 +30,17 @@
         <a id="downloadSafeBrowser" class="button button-secondary" href="https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe" target="_blank" rel="noopener" style="padding:12px 18px;text-align:center;width:100%;">
           ⬇️ Download ExamGuard Browser (.exe)
         </a>
+        <div style="margin-top:8px;padding-top:10px;border-top:1px dashed rgba(148,163,184,0.3);display:grid;gap:8px;">
+          <p class="muted" style="font-size:12px;margin:0;color:#fbbf24;line-height:1.45;">
+            ⚠️ <strong>Windows 11 Smart App Control Blocked <code>.exe</code>?</strong> Use digitally signed Official Safe Exam Browser (SEB):
+          </p>
+          <button id="launchOfficialSEB" type="button" class="button button-secondary" style="padding:11px 16px;width:100%;">
+            🛡️ Launch in Official Safe Exam Browser (SEB)
+          </button>
+          <a href="https://safeexambrowser.org/download_en.html" target="_blank" rel="noopener" class="button button-secondary" style="padding:10px 16px;text-align:center;width:100%;">
+            ⬇️ Download Official Signed SEB (Windows 11 Safe)
+          </a>
+        </div>
         <p class="muted" style="font-size:12px;margin:8px 0 0;line-height:1.4;">
           Install ExamGuard Browser once, then click <strong>Launch in ExamGuard Browser</strong> above to start your exam directly.
         </p>
@@ -73,7 +84,7 @@
 
     function isSEB(){
       const ua = navigator.userAgent || "";
-      return ua.includes("ExamGuardBrowser/1.0");
+      return ua.includes("ExamGuardBrowser/1.0") || /\bSEB\b|SafeExamBrowser/i.test(ua) || Boolean(window.SafeExamBrowser) || Boolean(window.seb);
     }
     const urlParams = new URLSearchParams(location.search);
     const strictModeRequired = ["1", "true", "yes"].includes((urlParams.get("strict_mode") || "").toLowerCase());
@@ -120,9 +131,14 @@
       window.location.href = protocolUrl;
       setTimeout(()=> {
         if(!document.hidden){
-          showGate('ExamGuard Browser was not detected. Please download and install ExamGuard Browser (.exe) below, then click Launch again.');
+          showGate('ExamGuard Browser was not detected. Please download and install ExamGuard Browser (.exe) or use Official Signed Safe Exam Browser (SEB) below.');
         }
       }, 1500);
+    });
+
+    document.getElementById('launchOfficialSEB')?.addEventListener('click', () => {
+      const sebUrl = (location.protocol === "https:" ? "sebs://" : "seb://") + location.host + location.pathname + location.search;
+      window.location.href = sebUrl;
     });
 
     document.getElementById('continueNormal').addEventListener('click', ()=>{

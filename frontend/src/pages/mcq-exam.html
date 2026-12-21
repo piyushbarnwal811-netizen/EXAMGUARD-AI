@@ -670,7 +670,13 @@
       }
 
       function isExamGuardBrowser() {
-        return (navigator.userAgent || "").includes("ExamGuardBrowser/1.0");
+        const ua = navigator.userAgent || "";
+        return (
+          ua.includes("ExamGuardBrowser/1.0")
+          || /\bSEB\b|SafeExamBrowser/i.test(ua)
+          || Boolean(window.SafeExamBrowser)
+          || Boolean(window.seb)
+        );
       }
 
       function showStrictSebBlockingOverlay(_apiBase) {
@@ -680,19 +686,29 @@
         if (box) return;
         box = document.createElement("div");
         box.id = "mcqStrictSebGate";
-        box.style.cssText = "position:fixed;inset:0;z-index:999999;background:rgba(5,9,18,0.97);display:flex;align-items:center;justify-content:center;padding:24px;";
+        box.style.cssText = "position:fixed;inset:0;z-index:999999;background:rgba(5,9,18,0.97);display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto;";
         const examGuardLaunchUrl = "examguard://open?url=" + encodeURIComponent(window.location.href);
         const examGuardExeUrl = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
+        const officialSebLaunchUrl = (location.protocol === "https:" ? "sebs://" : "seb://") + location.host + location.pathname + location.search;
+        const officialSebDownloadUrl = "https://safeexambrowser.org/download_en.html";
         box.innerHTML = `
-            <div class="seb-gate-modern exam-hero-card" style="max-width:520px;width:100%;text-align:center;">
+            <div class="seb-gate-modern exam-hero-card" style="max-width:540px;width:100%;text-align:center;">
               <div class="hero-shield-badge">🔒 Compulsory Mode Active</div>
-              <h1 class="gradient-title" style="margin:14px 0 8px;">ExamGuard Browser Required</h1>
-              <p class="muted" style="line-height:1.5;margin-bottom:20px;">
-                This exam requires <strong>ExamGuard Browser</strong>. Standard browsers (Chrome, Edge, etc.) are not permitted.
+              <h1 class="gradient-title" style="margin:14px 0 8px;">ExamGuard / Safe Exam Browser Required</h1>
+              <p class="muted" style="line-height:1.5;margin-bottom:18px;">
+                This exam requires <strong>ExamGuard Browser</strong> or official signed <strong>Safe Exam Browser (SEB)</strong>. Standard browsers (Chrome, Edge, etc.) are not permitted.
               </p>
               <div class="seb-action-stack">
                 <a href="${examGuardLaunchUrl}" class="btn-glow" style="padding:14px;display:block;text-decoration:none;">🚀 Launch in ExamGuard Browser</a>
                 <a href="${examGuardExeUrl}" target="_blank" rel="noopener" class="button button-secondary" style="padding:12px;display:block;text-align:center;text-decoration:none;">⬇️ Download ExamGuard Browser (.exe)</a>
+                <div style="margin-top:10px;padding-top:12px;border-top:1px dashed rgba(148,163,184,0.3);display:grid;gap:8px;">
+                  <div style="font-size:0.78rem;color:#fbbf24;line-height:1.45;">
+                    ⚠️ <strong>Windows 11 Smart App Control Blocked <code>.exe</code>?</strong><br>
+                    Unsigned <code>.exe</code> block hone par niche diya gaya <strong>Official Signed Safe Exam Browser (SEB)</strong> install karke launch karein — yeh digitally signed hai aur Smart App Control me bina error chalta hai:
+                  </div>
+                  <a href="${officialSebLaunchUrl}" class="btn-glow" style="padding:12px;display:block;text-decoration:none;background:linear-gradient(135deg,#0ea5e9,#10b981);">🛡️ Launch in Official Safe Exam Browser (SEB)</a>
+                  <a href="${officialSebDownloadUrl}" target="_blank" rel="noopener" class="button button-secondary" style="padding:11px;display:block;text-align:center;text-decoration:none;">⬇️ Download Official Signed SEB (Windows 11 Safe)</a>
+                </div>
               </div>
             </div>
           `;
