@@ -22,19 +22,25 @@
       </div>
     `;
     const rowsHtml = breakdown.length
-      ? breakdown.map((q) => `
+      ? breakdown.map((q) => {
+          const qText = q.question || q.question_text || "";
+          const chosen = q.your_option || q.selected_option || "";
+          const chosenDisp = chosen ? `${chosen}${q.your_text ? ` (${q.your_text})` : ""}` : "—";
+          const corrDisp = q.correct_option ? `${q.correct_option}${q.correct_text ? ` (${q.correct_text})` : ""}` : "—";
+          return `
           <div style="padding:10px 12px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px;">
             <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
-              <strong>Q${q.q_no || ""}. ${esc(q.question_text || "")}</strong>
-              <span class="portal-badge ${q.is_correct ? "ok" : q.selected_option ? "danger" : "warn"}">
-                ${q.is_correct ? "✅ Sahi" : q.selected_option ? "❌ Galat" : "⏭️ Skipped"}
+              <strong>Q${q.q_no || ""}. ${esc(qText)}</strong>
+              <span class="portal-badge ${q.is_correct ? "ok" : chosen ? "danger" : "warn"}">
+                ${q.is_correct ? "✅ Sahi" : chosen ? "❌ Galat" : "⏭️ Skipped"}
               </span>
             </div>
             <div class="muted" style="font-size:0.82rem; margin-top:4px;">
-              Your Answer: <strong>${esc(q.selected_option || "—")}</strong> · Correct Answer: <strong style="color:#10b981;">${esc(q.correct_option || "—")}</strong>
+              Your Answer: <strong>${esc(chosenDisp)}</strong> · Correct Answer: <strong style="color:#10b981;">${esc(corrDisp)}</strong>
             </div>
           </div>
-        `).join("")
+        `;
+        }).join("")
       : '<p class="muted">Question-by-question answer sheet is not available for this exam yet.</p>';
     bodyEl.innerHTML = headerHtml + rowsHtml;
     modal.classList.add("open");

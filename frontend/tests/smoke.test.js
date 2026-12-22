@@ -338,6 +338,10 @@ test("shared coaching student email login, self-set password, and unified studen
   assert.match(studentDash, /stuResultDetailModal/);
   assert.match(studentDash, /studentOverviewResults/);
   assert.match(studentPortal, /openResultDetailModal/);
+  assert.match(studentPortal, /q\.question \|\| q\.question_text/);
+  assert.match(mainJs, /renderInlineMcqInstantResultCard/);
+  assert.match(read("src/js/coding.js"), /Final Marks \(Instant Result\)/);
+  assert.match(read("src/pages/mcq-exam.html"), /btnRetryFetchScore/);
   assert.match(adminExtJs, /shared_student_email/);
 });
 

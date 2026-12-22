@@ -422,6 +422,9 @@ def _ensure_credit_management_columns(sync_conn) -> None:
 
 
 async def _seed_questions() -> None:
+    is_prod = str(settings.ENVIRONMENT or "").strip().lower() in {"production", "prod"}
+    if is_prod or not getattr(settings, "SEED_DEMO_DATA", True):
+        return
     async with AsyncSessionLocal() as db:
         count = await db.scalar(select(func.count(Question.id)))
         if count:
@@ -460,6 +463,9 @@ def _default_contest_window() -> tuple[datetime, datetime]:
 
 
 async def _seed_coding_contest() -> None:
+    is_prod = str(settings.ENVIRONMENT or "").strip().lower() in {"production", "prod"}
+    if is_prod or not getattr(settings, "SEED_DEMO_DATA", True):
+        return
     async with AsyncSessionLocal() as db:
         count = await db.scalar(select(func.count(CodingContest.id)))
         if count:

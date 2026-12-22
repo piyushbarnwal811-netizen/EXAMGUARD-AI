@@ -294,6 +294,7 @@ async function startInviteExam() {
       token: inviteToken,
     });
     saveToken(data.access_token, data.session_id);
+    localStorage.setItem("user_role", "student");
     clearInviteTokenFromUrl();
     setExamSurfaceForPinGate(false);
     setExamStatus("Invitation verified. Opening exam...", "success");
@@ -731,19 +732,135 @@ function renderMcqWorkspace() {
   });
 }
 
-function showMcqSectionSummaryModal() {
+function renderInlineMcqInstantResultCard(result, fallbackAnswered, fallbackTotal) {
+  const host = qs("[data-mcq-workspace]") || qs("[data-question-list]");
+  if (!host) return;
+  const r = result || {};
+  const hasScore = typeof r.score !== "undefined" && r.score !== null;
+  const answered = hasScore ? Number(r.answered_count ?? fallbackAnswered) : fallbackAnswered;
+  const totalQ = hasScore ? Number(r.total_questions || fallbackTotal || 0) : fallbackTotal;
+  const bd = hasScore && Array.isArray(r.question_breakdown) ? r.question_breakdown : [];
+
+  const bdHtml = bd.length
+    ? `
+      <div style="margin-top:16px;text-align:left;">
+        <button type="button" id="btnMainToggleBd" class="button button-secondary" style="width:100%;padding:10px 14px;font-weight:700;">
+          📋 Sahi / Galat Questions Dekhein (${bd.length} Questions) ▾
+        </button>
+        <div id="mainResultBdList" style="display:none;margin-top:10px;max-height:320px;overflow-y:auto;gap:8px;flex-direction:column;">
+          ${bd.map((item) => {
+            const isOk = item.status === "CORRECT";
+            const isWrong = item.status === "WRONG";
+            const col = isOk ? "rgba(52,211,153,0.45)" : isWrong ? "rgba(248,113,113,0.45)" : "rgba(148,163,184,0.28)";
+            const badge = isOk ? "✅ Sahi" : isWrong ? "❌ Galat" : "⏭️ Skipped";
+            return `
+              <div style="background:rgba(15,23,42,0.85);border:1px solid ${col};border-radius:10px;padding:10px 12px;">
+                <div style="display:flex;justify-content:space-between;font-size:0.8rem;"><strong>Q${Number(item.q_no)}</strong><span>${badge}</span></div>
+                <div style="font-size:0.84rem;color:#f1f5f9;margin-top:4px;">${escapeHtml(item.question || "")}</div>
+                <div class="muted" style="font-size:0.78rem;margin-top:4px;">
+                  Your Answer: <strong>${escapeHtml(item.your_option || "—")}</strong> · Correct: <strong style="color:#34d399;">${escapeHtml(item.correct_option || "—")}</strong>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  host.hidden = false;
+  host.innerHTML = `
+    <div class="card exam-hero-card" style="max-width:620px;margin:28px auto;text-align:center;padding:30px 22px;border:1px solid rgba(0,230,118,0.4);">
+      <div style="font-size:44px;margin-bottom:8px;">🏆</div>
+      <div class="hero-shield-badge" style="border-color:#10b981;color:#34d399;">Instant Exam Result</div>
+      <h2 style="margin:14px 0 8px;">Exam Submitted Successfully</h2>
+      ${hasScore ? `
+        <div style="background:linear-gradient(135deg,rgba(16,185,129,0.16),rgba(14,165,233,0.12));border:1px solid ${r.passed ? "rgba(52,211,153,0.45)" : "rgba(251,191,36,0.45)"};border-radius:14px;padding:18px;margin:14px 0;">
+          <div style="font-size:2rem;font-weight:800;color:${r.passed ? "#34d399" : "#fbbf24"};">
+            ${Number(r.score)} / ${Number(r.max_marks)} <span style="font-size:1.1rem;color:#f8fafc;">(${Number(r.percentage)}%)</span>
+          </div>
+          <div style="margin-top:6px;font-weight:700;color:${r.passed ? "#34d399" : "#fbbf24"};">
+            ${r.passed ? "✅ PASSED (उत्तीर्ण)" : "📘 COMPLETED"}
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px;font-size:0.85rem;">
+            <div><span class="muted">Correct:</span> <strong style="color:#34d399;">${Number(r.correct_count ?? 0)}</strong></div>
+            <div><span class="muted">Wrong:</span> <strong style="color:#f87171;">${Number(r.wrong_count ?? 0)}</strong></div>
+            <div><span class="muted">Skipped:</span> <strong>${Number(r.unanswered_count ?? 0)}</strong></div>
+          </div>
+        </div>
+      ` : `<p class="muted">Answered ${answered} of ${totalQ} questions. View full result in your Student Portal.</p>`}
+      ${bdHtml}
+      <div style="display:grid;gap:10px;margin-top:18px;">
+        ${hasScore ? `<button type="button" id="btnMainPrintResult" class="button button-secondary">🖨️ Print / Save Scorecard</button>` : ""}
+        <a href="student-dashboard.html" class="btn-glow" style="text-align:center;text-decoration:none;padding:12px;">📊 View My Student Portal &amp; History</a>
+        <a href="../../index.html" class="button button-secondary" style="text-align:center;text-decoration:none;">🏠 Return to Home</a>
+      </div>
+    </div>
+  `;
+
+  qs("#btnMainToggleBd")?.addEventListener("click", () => {
+    const el = qs("#mainResultBdList");
+    if (el) el.style.display = el.style.display === "flex" ? "none" : "flex";
+  });
+  qs("#btnMainPrintResult")?.addEventListener("click", () => {
+    const el = qs("#mainResultBdList");
+    if (el) el.style.display = "flex";
+    window.print();
+  });
+}
+
+async function showMcqSectionSummaryModal() {
   const total = mcqState.questions.length;
   const answered = Object.keys(mcqState.answers).length;
   const unanswered = total - answered;
   const marked = mcqState.markedForReview.size;
 
-  if (confirm(`Objective Exam Summary:\n\n• Total Questions: ${total}\n• Answered: ${answered}\n• Unanswered: ${unanswered}\n• Marked for Review: ${marked}\n\nDo you want to finalize your Objective Section?`)) {
-    setStatus("Objective exam responses submitted successfully!", "success");
-    const codingTab = qs('[data-switch-section="coding"]');
-    if (codingTab) {
-      codingTab.click();
+  if (!confirm(`Objective Exam Summary:\n\n• Total Questions: ${total}\n• Answered: ${answered}\n• Unanswered: ${unanswered}\n• Marked for Review: ${marked}\n\nDo you want to submit & view your result?`)) {
+    return;
+  }
+
+  // Batch-flush all selected answers first so zero answers are lost
+  const batchList = Object.entries(mcqState.answers).map(([qId, opt]) => ({
+    question_id: Number(qId),
+    selected_option: opt,
+  }));
+  if (batchList.length && getToken()) {
+    try {
+      await postJson("/exam/answers/batch", { answers: batchList });
+    } catch (_e) {
+      // ignore if individual answers already saved
     }
   }
+
+  const codingTab = qs('[data-switch-section="coding"]');
+  const hasCodingSection = Boolean(codingTab && qs('[data-problem-tabs]') && qs('[data-workspace]'));
+  if (hasCodingSection && codingTab) {
+    setStatus("Objective exam responses submitted! Moving to Coding section...", "success");
+    codingTab.click();
+    return;
+  }
+
+  // Standalone MCQ / Invite-Link MCQ flow: finalize session and immediately show result!
+  let instantResult = null;
+  if (getToken()) {
+    try {
+      const endData = await postJson("/exam/timestamp?event=EXAM_END", {});
+      if (endData && endData.result) instantResult = endData.result;
+    } catch (_err) {
+      try {
+        const stData = await getJson("/exam/session-status");
+        if (stData && stData.result) instantResult = stData.result;
+      } catch (_e2) {}
+    }
+  }
+  try {
+    window.ExamGuardDesktop?.notifyExamSubmitted?.();
+    window.ExamGuardLockdown?.markSubmitted?.();
+    window.ExamGuardMobileLockdown?.deactivate?.();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch (_e) {}
+  setStatus("Exam submitted! Instant result ready.", "success");
+  renderInlineMcqInstantResultCard(instantResult, answered, total);
 }
 
 async function loadQuestions() {

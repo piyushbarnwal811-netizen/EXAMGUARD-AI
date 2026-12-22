@@ -1596,11 +1596,20 @@
           .forEach((el) => el.remove());
 
         // Clear active session tokens and persist permanent completion receipt marker for this exam
+        let lastSubmitToken = "";
         try {
-          localStorage.setItem(
-            `examguard_completed_${examId}_${roll}`,
-            JSON.stringify({ name, roll, coaching, answered, total, result, submittedAt: new Date().toISOString() })
-          );
+          lastSubmitToken = localStorage.getItem("examguard_token") || "";
+          if (result && typeof result.score !== "undefined") {
+            localStorage.setItem(
+              `examguard_completed_${examId}_${roll}`,
+              JSON.stringify({ name, roll, coaching, answered, total, result, submittedAt: new Date().toISOString() })
+            );
+          } else {
+            localStorage.setItem(
+              `examguard_completed_${examId}_${roll}`,
+              JSON.stringify({ name, roll, coaching, answered, total, result: null, submittedAt: new Date().toISOString() })
+            );
+          }
           localStorage.removeItem(`examguard_answers_${examId}_${roll}`);
           localStorage.removeItem(`examguard_unsynced_${examId}_${roll}`);
           localStorage.removeItem(`examguard_marked_${examId}_${roll}`);
@@ -1689,7 +1698,11 @@
                 </div>
                 ${breakdownHtml}
                 <div style="display:flex;flex-direction:column;gap:12px;">
+                  ${!hasScore && lastSubmitToken ? `<button type="button" id="btnRetryFetchScore" class="btn-glow" style="padding:12px 24px;width:100%;font-size:0.95rem;font-weight:700;">🔄 Refresh &amp; Load My Result</button>` : ""}
                   ${hasScore ? `<button type="button" id="btnPrintResultCard" class="button button-secondary" style="padding:12px 24px;width:100%;font-size:0.95rem;font-weight:700;">🖨️ Print / Save Result Scorecard</button>` : ""}
+                  <a href="login.html?tab=student" class="button button-secondary" style="padding:12px 24px;width:100%;text-align:center;text-decoration:none;font-size:0.95rem;font-weight:700;">
+                    📊 View Full Result History (Student Login)
+                  </a>
                   <button type="button" id="btnExitExamBrowser" class="btn-glow" style="padding:14px 28px;width:100%;font-size:1rem;font-weight:700;">
                     🚪 Exit Exam Browser (परीक्षा से बाहर निकलें)
                   </button>
@@ -1721,6 +1734,26 @@
           printBtn.addEventListener("click", function () {
             if (bdList) bdList.style.display = "flex";
             window.print();
+          });
+        }
+        const retryScoreBtn = document.getElementById("btnRetryFetchScore");
+        if (retryScoreBtn && lastSubmitToken) {
+          retryScoreBtn.addEventListener("click", async function () {
+            retryScoreBtn.disabled = true;
+            retryScoreBtn.textContent = "⏳ Loading Result...";
+            try {
+              const res = await fetch(`${getApiBase()}/exam/timestamp?event=EXAM_END`, {
+                method: "POST",
+                headers: { Authorization: `Bearer ${lastSubmitToken}` },
+              });
+              const data = await res.json().catch(() => null);
+              if (data && data.result) {
+                showCompletedReceipt(name, roll, coaching, answered, total, data.result);
+                return;
+              }
+            } catch (_) {}
+            retryScoreBtn.disabled = false;
+            retryScoreBtn.textContent = "🔄 Refresh & Load My Result";
           });
         }
 

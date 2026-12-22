@@ -238,14 +238,18 @@ function renderFinalScore(result) {
 
   panel.hidden = false;
   panel.innerHTML = `
-    <p class="eyebrow">Final Marks</p>
+    <p class="eyebrow">Final Marks (Instant Result)</p>
     <div class="score-value">${summary.score.toFixed(2)} / ${summary.maxScore}</div>
     <p class="muted">${summary.passed} of ${summary.totalCases} test cases passed across ${summary.questions} question(s).</p>
-    ${
-      showDesktopExit
-        ? `<div style="margin-top:16px;"><button type="button" class="btn-glow" data-exit-examguard-desktop style="padding:12px 24px;">🚪 Exit ExamGuard Browser</button></div>`
-        : ""
-    }
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px;">
+      ${
+        showDesktopExit
+          ? `<button type="button" class="btn-glow" data-exit-examguard-desktop style="padding:12px 24px;">🚪 Exit ExamGuard Browser</button>`
+          : ""
+      }
+      <a href="student-dashboard.html" class="button button-secondary" style="padding:10px 18px;text-decoration:none;">📊 View My Student Portal</a>
+      <a href="../../index.html" class="button button-secondary" style="padding:10px 18px;text-decoration:none;">🏠 Return to Home</a>
+    </div>
   `;
   panel.querySelector("[data-exit-examguard-desktop]")?.addEventListener("click", () => {
     window.ExamGuardDesktop?.notifyExamSubmitted?.();
@@ -813,6 +817,7 @@ async function submitCode(autoSubmitted = false) {
         codingState.editorLocked = true;
         codingState.emergencySubmitSent = true;
         window.ExamGuardDesktop?.notifyExamSubmitted?.();
+        window.ExamGuardLockdown?.markSubmitted?.();
         window.dispatchEvent(
           new CustomEvent("examguard:exam-submitted", {
             detail: {
@@ -821,23 +826,12 @@ async function submitCode(autoSubmitted = false) {
             },
           })
         );
-        if (autoSubmitted) {
+        if (finished || autoSubmitted) {
+          fetch(`${CODING_API_BASE}/exam/timestamp?event=EXAM_END`, {
+            method: "POST",
+            headers: authHeaders({ "Content-Type": "application/json" }),
+          }).catch(() => undefined);
           showFinalResultScreen(Array.from(codingState.problemResults.values()));
-        } else if (finished && window.ExamGuardDesktop?.exitAfterSubmit) {
-          const panel = codingQs("[data-result-panel]");
-          if (panel && !panel.querySelector("[data-exit-examguard-desktop]")) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "btn-glow";
-            btn.dataset.exitExamguardDesktop = "true";
-            btn.style.cssText = "width:100%;margin-top:12px;padding:12px 18px;";
-            btn.textContent = "🚪 Exit ExamGuard Browser";
-            btn.addEventListener("click", () => {
-              window.ExamGuardDesktop?.notifyExamSubmitted?.();
-              window.ExamGuardDesktop?.exitAfterSubmit?.();
-            });
-            panel.prepend(btn);
-          }
         }
       } else {
         const nextProblem = nextOpenProblem(data.problem_id);

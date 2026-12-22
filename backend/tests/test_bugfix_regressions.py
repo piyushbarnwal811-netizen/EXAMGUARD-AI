@@ -971,6 +971,41 @@ def test_shared_coaching_student_email_password_login_and_unified_portal(client)
     assert results[0]["correct_count"] == 1
     assert results[0]["percentage"] == 100.0
 
+    # 6. Even if Exam.results_published was False in DB, submitting EXAM_END still returns instant student result
+    async def mark_unpublished_and_seed_new():
+        async with AsyncSessionLocal() as db:
+            ex_live = await db.get(Exam, live_pub["exam_id"])
+            ex_live.results_published = False
+            q2 = Question(
+                institute_id=inst_id,
+                exam_id=live_pub["exam_id"],
+                question_text="5 + 5 = ?",
+                option_a="10",
+                option_b="12",
+                option_c="11",
+                option_d="9",
+                correct_option="A",
+            )
+            db.add(q2)
+            await db.commit()
+            return q2.id
+
+    q2_id = asyncio.run(mark_unpublished_and_seed_new())
+    start_res = client.post(f"/api/exam/student/exams/{live_pub['exam_id']}/start", headers=stu_hdr)
+    assert start_res.status_code == 200, start_res.text
+    run_hdr = {"Authorization": f"Bearer {start_res.json()['access_token']}"}
+    assert client.post("/api/exam/answers", headers=run_hdr, json={"question_id": q2_id, "selected_option": "A"}).status_code == 200
+    end_res = client.post("/api/exam/timestamp?event=EXAM_END", headers=run_hdr)
+    assert end_res.status_code == 200, end_res.text
+    res_obj = end_res.json()["result"]
+    assert res_obj is not None
+    assert res_obj["results_published"] is True
+    assert res_obj["correct_count"] == 1
+    assert res_obj["percentage"] == 100.0
+    assert res_obj["question_breakdown"][0]["question"] == "5 + 5 = ?"
+    assert res_obj["question_breakdown"][0]["your_option"] == "A"
+
+
 
 
 

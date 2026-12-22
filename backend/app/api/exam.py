@@ -190,7 +190,6 @@ async def compute_session_mcq_result(
     if ex is None and sess.exam_id:
         ex = await db.get(Exam, int(sess.exam_id))
 
-    is_published = bool(ex.results_published) if ex else True
     paper_questions = await resolve_questions_for_scope(db, sess.institute_id, sess.exam_id)
     max_att = _extract_max_attempt_questions(ex)
     target_q_cnt, target_max_m = effective_paper_target(paper_questions, max_att)
@@ -215,19 +214,6 @@ async def compute_session_mcq_result(
             dedup[q.id] = (r, q)
 
     sess_resps = list(dedup.values())
-
-    if not is_published:
-        return {
-            "session_id": sess.id,
-            "exam_id": ex.id if ex else None,
-            "exam_title": ex.title if ex else (sess.location or "Examination"),
-            "results_published": False,
-            "status": "RESULTS_PENDING",
-            "answered_count": len(sess_resps),
-            "total_questions": target_q_cnt if target_q_cnt > 0 else len(sess_resps),
-            "trust_score": round(float(sess.trust_score), 1),
-            "submitted_at": sess.end_time.isoformat() if sess.end_time else None,
-        }
 
     correct_cnt = 0
     wrong_cnt = 0
