@@ -951,6 +951,94 @@
         overlay.innerHTML = html;
       }
 
+      let prewarmedCamPromise = null;
+      let activeMcqCamStream = null;
+      let camRequestInFlight = null;
+
+      async function requestSingleCameraStream() {
+        if (activeMcqCamStream && activeMcqCamStream.active) {
+          return activeMcqCamStream;
+        }
+        if (camRequestInFlight) return camRequestInFlight;
+        if (!navigator.mediaDevices?.getUserMedia) return null;
+
+        camRequestInFlight = (async () => {
+          window.ExamGuardCameraPromptActive = true;
+          window.ExamGuardMobileLockdown?.pauseFullscreenCheck?.(12000);
+          try {
+            let stream = null;
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: false,
+                video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+              });
+            } catch (err1) {
+              if (err1 && err1.name === "NotAllowedError") {
+                throw err1;
+              }
+              try {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+              } catch (err2) {
+                const devs = (await navigator.mediaDevices.enumerateDevices?.().catch(() => [])) || [];
+                const cam = devs.find((d) => d.kind === "videoinput");
+                if (!cam) throw err2;
+                stream = await navigator.mediaDevices.getUserMedia({
+                  audio: false,
+                  video: { deviceId: { exact: cam.deviceId } },
+                });
+              }
+            }
+            activeMcqCamStream = stream;
+            return stream;
+          } finally {
+            window.ExamGuardCameraPromptActive = false;
+            window.ExamGuardMobileLockdown?.pauseFullscreenCheck?.(2500);
+            camRequestInFlight = null;
+          }
+        })();
+        return camRequestInFlight;
+      }
+
+      function getPersistentDeviceId() {
+        try {
+          let did = localStorage.getItem("examguard_device_id");
+          if (!did) {
+            const m = document.cookie.match(/(?:^|;\s*)eg_did=([^;]+)/);
+            if (m && m[1]) did = decodeURIComponent(m[1]);
+          }
+          if (!did) {
+            did = (window.crypto && typeof window.crypto.randomUUID === "function")
+              ? window.crypto.randomUUID()
+              : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+          }
+          localStorage.setItem("examguard_device_id", did);
+          document.cookie = `eg_did=${encodeURIComponent(did)}; path=/; max-age=31536000; SameSite=Lax`;
+          return did;
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function readLocalExamLock() {
+        try {
+          const raw = localStorage.getItem(`examguard_lock_${examId}`);
+          if (raw) return JSON.parse(raw);
+          const ck = document.cookie.match(new RegExp(`(?:^|;\\s*)eg_lock_${encodeURIComponent(examId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}=([^;]+)`));
+          if (ck && ck[1]) return { state: decodeURIComponent(ck[1]), reason: "" };
+        } catch (_) {}
+        return null;
+      }
+
+      function applyPersistentExamLockOverlay(state, reason) {
+        if (onboardingGate) onboardingGate.style.display = "none";
+        if (activeExamSection) activeExamSection.style.display = "none";
+        if (state === "TERMINATED") {
+          window.ExamGuardInvigilatorClient?.lockTerminatedScreen?.(reason || "Session permanently terminated.");
+        } else if (state === "FROZEN") {
+          window.ExamGuardInvigilatorClient?.lockFrozenScreen?.(reason || "Session frozen by invigilator.");
+        }
+      }
+
       // Onboarding Form Submit
       onboardingForm.addEventListener("submit", async function (e) {
         e.preventDefault();
@@ -962,6 +1050,28 @@
           alert("Please enter both Name and Roll Number.");
           return;
         }
+
+        // Pre-warm camera permission immediately inside the trusted user click gesture before API awaits
+        const alreadyDoneLocally = (() => {
+          try {
+            return Boolean(localStorage.getItem(`examguard_completed_${examId}_${studentRoll}`));
+          } catch (_) { return false; }
+        })();
+        if (!alreadyDoneLocally && navigator.mediaDevices?.getUserMedia) {
+          prewarmedCamPromise = requestSingleCameraStream().catch((err) => {
+            console.warn("Prewarm camera attempt failed:", err);
+            return null;
+          });
+        }
+
+        const stopPrewarmedCamera = async () => {
+          try {
+            const s = activeMcqCamStream || (prewarmedCamPromise ? await prewarmedCamPromise : null);
+            if (s) s.getTracks().forEach((t) => t.stop());
+          } catch (_) {}
+          activeMcqCamStream = null;
+          prewarmedCamPromise = null;
+        };
 
         const submitBtn = onboardingForm.querySelector('button[type="submit"]');
         const originalBtnHtml = submitBtn ? submitBtn.innerHTML : "";
@@ -987,13 +1097,24 @@
               contact: contact,
               coaching_name: coachingName,
               exam_id: examId,
+              device_id: getPersistentDeviceId() || null,
             }),
           }, 4);
           if (res.status === 409 || res.status === 403) {
+            await stopPrewarmedCamera();
             const errData = await res.json().catch(() => ({}));
             if (res.status === 409 && errData.result) {
               const r = errData.result;
               showCompletedReceipt(studentName, studentRoll, coachingName, r.answered_count || 0, r.total_questions || 0, r);
+              return;
+            }
+            const errMsg = String(errData.detail || "");
+            if (errMsg.includes("SESSION_TERMINATED") || errMsg.includes("SESSION_LOCKED")) {
+              applyPersistentExamLockOverlay("TERMINATED", errMsg);
+              return;
+            }
+            if (errMsg.includes("SESSION_FROZEN")) {
+              applyPersistentExamLockOverlay("FROZEN", errMsg);
               return;
             }
             syncExamScheduleGate();
@@ -1013,6 +1134,7 @@
           localStorage.setItem("examguard_session_id", String(data.session_id));
           localStorage.setItem("examguard_user_id", String(data.student_id || ""));
         } catch (err) {
+          await stopPrewarmedCamera();
           console.warn("Onboarding request failed:", err);
           alert("⚠️ Exam server se connect hone me samasya aa rahi hai (server wake-up ho sakta hai). Kripya 5 second baad dubara 'Start Proctored Exam' dabayein.");
           if (submitBtn) {
@@ -1042,6 +1164,17 @@
             });
             if (statusRes.ok) {
               const sData = await statusRes.json();
+              if (typeof sData.trust_score === "number") {
+                window.ExamGuardInvigilatorClient?.setTrustScore?.(sData.trust_score);
+              }
+              if (sData.is_terminated) {
+                applyPersistentExamLockOverlay("TERMINATED", "Your exam session has been permanently terminated.");
+                return;
+              }
+              if (sData.is_frozen) {
+                applyPersistentExamLockOverlay("FROZEN", sData.freeze_reason || "Frozen by invigilator.");
+                return;
+              }
               if (sData.is_submitted) {
                 const r = sData.result || null;
                 showCompletedReceipt(studentName || sData.candidate_name, studentRoll || sData.roll_no, coachingName, r?.answered_count || 0, r?.total_questions || 0, r);
@@ -1063,58 +1196,38 @@
         startTimer();
         const questionsPromise = fetchQuestions();
 
-        // Request screen wake lock & fullscreen non-blocking (SEB/ExamGuard browsers can suppress prompts)
-        if ("wakeLock" in navigator) {
-          navigator.wakeLock.request("screen").catch(() => {});
-        }
-        try {
-          if (document.documentElement.requestFullscreen) {
-            Promise.race([
-              document.documentElement.requestFullscreen().catch(() => {}),
-              new Promise((r) => setTimeout(r, 2000)),
-            ]);
-          }
-        } catch (e) { }
-
-        // Start Camera Preview non-blocking with 3-stage fallback & interactive retry badge
+        // Start Camera Preview cleanly (using pre-warmed user gesture stream first) BEFORE fullscreen transition!
         async function startMcqCamera() {
           const video = document.getElementById("cameraPreview");
           const retryBadge = document.getElementById("cameraRetryBadge");
           if (!navigator.mediaDevices?.getUserMedia) {
-            if (retryBadge) retryBadge.style.display = "flex";
+            if (retryBadge) {
+              retryBadge.style.display = "flex";
+              retryBadge.textContent = "📷 Open in Chrome/Safari";
+            }
             return false;
           }
           try {
-            let stream;
-            try {
-              stream = await Promise.race([
-                navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } }),
-                new Promise((_, rej) => setTimeout(() => rej(new Error("cam-timeout")), 4500)),
-              ]);
-            } catch (_) {
-              try {
-                stream = await Promise.race([
-                  navigator.mediaDevices.getUserMedia({ video: true }),
-                  new Promise((_, rej) => setTimeout(() => rej(new Error("cam-timeout")), 3500)),
-                ]);
-              } catch (_2) {
-                const devs = (await navigator.mediaDevices.enumerateDevices?.().catch(() => [])) || [];
-                const cam = devs.find((d) => d.kind === "videoinput");
-                if (!cam) throw _2;
-                stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: cam.deviceId } } });
-              }
-            }
+            const stream = (prewarmedCamPromise ? await prewarmedCamPromise : null) || await requestSingleCameraStream();
+            prewarmedCamPromise = null;
             if (video && stream) {
-              video.srcObject = stream;
+              if (video.srcObject !== stream) {
+                video.srcObject = stream;
+              }
               await video.play().catch(() => { });
               if (retryBadge) retryBadge.style.display = "none";
               window.ExamGuardAIProctor?.start?.();
+              setTimeout(() => window.ExamGuardInvigilatorClient?.sendHeartbeatNow?.(), 250);
               return true;
             }
           } catch (e) {
             console.warn("Camera permission error:", e);
-            if (retryBadge) retryBadge.style.display = "flex";
+            if (retryBadge) {
+              retryBadge.style.display = "flex";
+              retryBadge.textContent = e && e.name === "NotAllowedError" ? "📷 Allow Cam (Tap)" : "📷 Tap to Start Cam";
+            }
           }
+          if (retryBadge) retryBadge.style.display = "flex";
           return false;
         }
 
@@ -1122,13 +1235,24 @@
         if (retryCamBtn) {
           retryCamBtn.onclick = () => startMcqCamera();
         }
-        startMcqCamera().then((ok) => {
-          if (!ok && !examFinalized) {
-            setTimeout(() => { if (!examFinalized) startMcqCamera(); }, 2500);
+
+        const camReady = await startMcqCamera();
+
+        // Now request wake lock & fullscreen AFTER camera prompt settles so OS prompt never gets dismissed
+        if ("wakeLock" in navigator) {
+          navigator.wakeLock.request("screen").catch(() => {});
+        }
+        try {
+          if (document.documentElement.requestFullscreen) {
+            document.documentElement.requestFullscreen().catch(() => {});
           }
-        });
+        } catch (e) { }
 
         document.dispatchEvent(new Event("examguard:student-ready"));
+
+        if (!camReady && !examFinalized) {
+          setTimeout(() => { if (!examFinalized && !activeMcqCamStream) startMcqCamera(); }, 2500);
+        }
 
         await questionsPromise;
       }
@@ -1848,11 +1972,17 @@
         showCompletedReceipt(studentName, studentRoll, coachingName, answered, total, examResult);
       }
 
-      // Check if candidate already has an active session or completed exam on load
+      // Check if candidate already has an active session, freeze/termination lock, or completed exam on load
       (async function checkExistingSession() {
         const token = localStorage.getItem("examguard_token");
         const tokenExamId = localStorage.getItem("examguard_token_exam_id");
         const storedRoll = localStorage.getItem("examguard_roll_no");
+        const localLock = readLocalExamLock();
+
+        if (localLock && localLock.state === "TERMINATED") {
+          applyPersistentExamLockOverlay("TERMINATED", localLock.reason);
+          return;
+        }
 
         // If this exam was already finalized locally for this candidate, never re-open it
         if (storedRoll) {
@@ -1866,8 +1996,18 @@
           } catch (_) { }
         }
 
-        if (!token || !storedRoll) return;
-        if (tokenExamId && tokenExamId !== examId) return;
+        if (!token || !storedRoll) {
+          if (localLock && localLock.state === "FROZEN") {
+            applyPersistentExamLockOverlay("FROZEN", localLock.reason);
+          }
+          return;
+        }
+        if (tokenExamId && tokenExamId !== examId) {
+          if (localLock && localLock.state === "FROZEN") {
+            applyPersistentExamLockOverlay("FROZEN", localLock.reason);
+          }
+          return;
+        }
 
         try {
           const res = await fetch(`${getApiBase()}/exam/session-status`, {
@@ -1876,6 +2016,17 @@
           if (res.ok) {
             const data = await res.json();
             if (data.exam_slug && examId !== "exam_default" && data.exam_slug !== examId) {
+              return;
+            }
+            if (typeof data.trust_score === "number") {
+              window.ExamGuardInvigilatorClient?.setTrustScore?.(data.trust_score);
+            }
+            if (data.is_terminated) {
+              applyPersistentExamLockOverlay("TERMINATED", "Your exam session has been permanently terminated.");
+              return;
+            }
+            if (data.is_frozen) {
+              applyPersistentExamLockOverlay("FROZEN", data.freeze_reason || "Session frozen by invigilator.");
               return;
             }
             if (data.is_submitted) {

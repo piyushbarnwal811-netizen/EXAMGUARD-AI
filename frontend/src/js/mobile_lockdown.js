@@ -85,6 +85,7 @@
   function setupAppSwitchDetection() {
     document.addEventListener("visibilitychange", async function () {
       if (!mobileLockdownActive) return;
+      if (window.ExamGuardCameraPromptActive || Date.now() < fsResumeBypassUntil) return;
 
       if (document.visibilityState === "hidden") {
         appSwitchCount += 1;
@@ -212,7 +213,7 @@
 
     const checkFS = () => {
       const guard = ensureMobileFullscreenGuard();
-      if (!mobileLockdownActive || Date.now() < fsResumeBypassUntil) {
+      if (!mobileLockdownActive || window.ExamGuardCameraPromptActive || Date.now() < fsResumeBypassUntil) {
         guard.hidden = true;
         guard.style.display = "none";
         return;
@@ -289,6 +290,9 @@
     activate: activateMobileLockdown,
     deactivate: deactivateMobileLockdown,
     isActive: () => mobileLockdownActive,
+    pauseFullscreenCheck: (ms = 2500) => {
+      fsResumeBypassUntil = Math.max(fsResumeBypassUntil, Date.now() + Number(ms || 2500));
+    },
   };
 
   // Auto-init on student readiness or button tap

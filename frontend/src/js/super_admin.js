@@ -514,6 +514,34 @@
       loadBilling();
     });
 
+    document.getElementById("saCreateInstForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.currentTarget;
+      const btn = f.querySelector('button[type="submit"]');
+      if (btn) { btn.disabled = true; btn.textContent = "Creating..."; }
+      try {
+        const res = await P.apiFetch("/super-admin/institutes", {
+          method: "POST",
+          body: JSON.stringify({
+            name: f.name.value.trim(),
+            username: f.username.value.trim(),
+            password: f.password.value,
+            contact_person: f.contact_person.value.trim() || null,
+            phone: f.phone.value.trim() || null,
+            email: f.email.value.trim() || null,
+          }),
+        });
+        f.reset();
+        P.showToast(`Institute '${res.name}' (${res.code}) created successfully!`, "success");
+        loadInstitutes();
+        loadCreditsUsage();
+      } catch (err) {
+        P.showToast(err.message || "Failed to create institute.", "warning");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "➕ Create Institute"; }
+      }
+    });
+
     document.getElementById("saPlanForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.currentTarget;

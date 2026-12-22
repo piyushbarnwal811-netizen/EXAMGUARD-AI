@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from fastapi.responses import Response as FastApiResponse
 from fastapi.concurrency import run_in_threadpool
 import pandas as pd
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -106,8 +106,8 @@ async def resolve_questions_for_scope(
 ) -> list[Question]:
     """
     Resolves the exact active Question list for an exam/institute without ever
-    bleeding unscoped/global questions (`institute_id IS NULL`) into a coaching
-    institute's private question bank (fixes 100 uploaded -> 144 result count bug).
+    bleeding unscoped/global questions (`institute_id IS NULL`) or another exam's
+    archived/snapshotted questions into a coaching institute's private bank.
     """
     if exam_id is not None:
         res = await db.execute(
@@ -122,7 +122,11 @@ async def resolve_questions_for_scope(
     if institute_id is not None:
         res = await db.execute(
             select(Question)
-            .where(Question.institute_id == int(institute_id))
+            .where(
+                Question.institute_id == int(institute_id),
+                Question.exam_id.is_(None),
+                Question.is_archived.is_(False),
+            )
             .order_by(Question.id)
         )
         questions = res.scalars().all()
@@ -131,7 +135,11 @@ async def resolve_questions_for_scope(
 
     res = await db.execute(
         select(Question)
-        .where(Question.institute_id.is_(None))
+        .where(
+            Question.institute_id.is_(None),
+            Question.exam_id.is_(None),
+            Question.is_archived.is_(False),
+        )
         .order_by(Question.id)
     )
     questions = res.scalars().all()
@@ -139,7 +147,11 @@ async def resolve_questions_for_scope(
         return questions
 
     if institute_id is None and exam_id is None:
-        return (await db.execute(select(Question).order_by(Question.id))).scalars().all()
+        return (
+            await db.execute(
+                select(Question).where(Question.is_archived.is_(False)).order_by(Question.id)
+            )
+        ).scalars().all()
     return []
 
 
@@ -204,6 +216,19 @@ async def compute_session_mcq_result(
         ).all()
 
     paper_ids = {q.id for q in paper_questions}
+    # Always recover any archived questions that this candidate already answered in this session
+    session_answered_qs = [
+        q for r, q in prefetched_resp_rows
+        if r.session_id == sess.id and q.id not in paper_ids
+    ]
+    if session_answered_qs:
+        seen_extra: set[int] = set()
+        for eq in session_answered_qs:
+            if eq.id not in seen_extra:
+                seen_extra.add(eq.id)
+                paper_questions.append(eq)
+                paper_ids.add(eq.id)
+
     dedup: dict[int, tuple[Response, Question]] = {}
     for r, q in prefetched_resp_rows:
         if not (r.session_id == sess.id or r.session_id is None):
@@ -296,12 +321,30 @@ async def compute_session_mcq_result(
     }
 
 
+def _assert_session_unlocked(session: ExamSession) -> None:
+    if session.status == "TERMINATED" or (session.trust_score is not None and float(session.trust_score) <= 30.0):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SESSION_TERMINATED: Your exam session has been terminated due to integrity violations.",
+        )
+    if session.is_frozen or session.status == "FROZEN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"SESSION_FROZEN: {session.freeze_reason or 'Your exam session is currently frozen by the invigilator.'}",
+        )
+
+
 @router.get("/questions", response_model=list[QuestionOut])
 async def get_questions(
     request: Request,
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> list[QuestionOut]:
+    student_id = int(subject.get("student_id", 1))
+    session = await _latest_session(db, student_id, subject)
+    if session is not None:
+        _assert_session_unlocked(session)
+
     exam_id = subject.get("exam_id")
     inst_id = get_subject_institute_id(subject)
 
@@ -377,9 +420,13 @@ async def get_exam_session_status(
             await db.commit()
 
     max_attempt_questions = _extract_max_attempt_questions(exam_obj)
+    is_terminated = (session.status == "TERMINATED") or (
+        session.trust_score is not None and float(session.trust_score) <= 30.0
+    )
+    is_frozen = (not is_terminated) and bool(session.is_frozen or session.status == "FROZEN")
     instant_result = (
         await compute_session_mcq_result(db, session, exam_obj)
-        if is_submitted
+        if (is_submitted and not is_terminated)
         else None
     )
 
@@ -393,8 +440,13 @@ async def get_exam_session_status(
         "duration_minutes": duration_mins,
         "server_time": now.isoformat(),
         "elapsed_seconds": elapsed_seconds,
-        "remaining_seconds": 0 if is_submitted else remaining_seconds,
+        "remaining_seconds": 0 if (is_submitted or is_terminated) else remaining_seconds,
         "is_submitted": is_submitted,
+        "is_terminated": is_terminated,
+        "is_frozen": is_frozen,
+        "freeze_reason": session.freeze_reason,
+        "status": session.status,
+        "trust_score": round(float(session.trust_score), 1),
         "submitted_at": session.end_time.isoformat() if session.end_time else None,
         "max_attempt_questions": max_attempt_questions,
         "result": instant_result,
@@ -439,6 +491,7 @@ async def submit_answer(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Active exam session not found or unauthorized.",
         )
+    _assert_session_unlocked(session)
 
     # 2. Block answer tampering if session is already finalized/submitted
     if session.end_time is not None:
@@ -566,6 +619,7 @@ async def submit_answers_batch(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Active exam session not found or unauthorized.",
         )
+    _assert_session_unlocked(session)
     if session.end_time is not None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -662,6 +716,7 @@ async def clear_answer(
     session = await _latest_session(db, student_id, subject)
     if session is None or session.student_id != student_id:
         raise HTTPException(status_code=403, detail="Active exam session not found.")
+    _assert_session_unlocked(session)
     if session.end_time is not None:
         raise HTTPException(status_code=403, detail="Exam has already been submitted.")
 
@@ -688,6 +743,7 @@ async def save_timestamp(
 
     if normalized_event in {"END", "EXAM_END", "SUBMIT"}:
         if session:
+            _assert_session_unlocked(session)
             if session.end_time is not None:
                 # Idempotent single finalization: already finalized — return instant result
                 return {
@@ -728,11 +784,20 @@ async def list_admin_questions(
     subject_name: str | None = Query(default=None),
     difficulty: str | None = Query(default=None),
     review_status: str | None = Query(default=None),
+    exam_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_teacher),
 ) -> list[QuestionAdminOut]:
     tenant_id = require_tenant_institute_id(admin)
-    stmt = select(Question).order_by(Question.id.desc())
+    stmt = (
+        select(Question)
+        .where(Question.is_archived.is_(False))
+        .order_by(Question.id.desc())
+    )
+    if exam_id is not None:
+        stmt = stmt.where(Question.exam_id == int(exam_id))
+    else:
+        stmt = stmt.where(Question.exam_id.is_(None))
     if tenant_id is not None:
         stmt = stmt.where(Question.institute_id == tenant_id)
     if subject_name:
@@ -861,14 +926,39 @@ async def delete_all_admin_questions(
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_admin),
 ) -> dict[str, str]:
-    """Deletes MCQ questions scoped to the caller's institute (or all if Super Admin)."""
+    """
+    Clears the editable draft Question Bank (`exam_id IS NULL`) while preserving historical exam results:
+    questions already answered by students are safely soft-archived instead of cascade-deleting responses.
+    """
     tenant_id = require_tenant_institute_id(admin)
-    stmt = delete(Question)
+    bank_stmt = select(Question.id).where(
+        Question.exam_id.is_(None),
+        Question.is_archived.is_(False),
+    )
     if tenant_id is not None:
-        stmt = stmt.where(Question.institute_id == tenant_id)
-    await db.execute(stmt)
+        bank_stmt = bank_stmt.where(Question.institute_id == tenant_id)
+    bank_q_ids = [qid for qid in (await db.execute(bank_stmt)).scalars().all()]
+    if bank_q_ids:
+        used_q_ids = set(
+            (
+                await db.execute(
+                    select(Response.question_id)
+                    .where(Response.question_id.in_(bank_q_ids))
+                    .distinct()
+                )
+            ).scalars().all()
+        )
+        unused_q_ids = [qid for qid in bank_q_ids if qid not in used_q_ids]
+        if used_q_ids:
+            await db.execute(
+                update(Question)
+                .where(Question.id.in_(list(used_q_ids)))
+                .values(is_archived=True)
+            )
+        if unused_q_ids:
+            await db.execute(delete(Question).where(Question.id.in_(unused_q_ids)))
     await db.commit()
-    return {"status": "cleared", "message": "Objective questions have been deleted."}
+    return {"status": "cleared", "message": "Question bank cleared safely (past exam answers preserved)."}
 
 
 @router.delete("/admin/questions/{question_id}")
@@ -884,15 +974,18 @@ async def delete_admin_question(
         raise HTTPException(status_code=404, detail="Question not found")
     if tenant_id is not None and question.institute_id != tenant_id:
         raise HTTPException(status_code=403, detail="Access denied: Question belongs to another institute.")
-    if not force:
-        used = (
-            await db.execute(select(Response.id).where(Response.question_id == question_id).limit(1))
-        ).first()
-        if used:
+    used = (
+        await db.execute(select(Response.id).where(Response.question_id == question_id).limit(1))
+    ).first()
+    if used:
+        if not force:
             raise HTTPException(
                 status_code=409,
-                detail="Question has student responses. Pass force=true to override deletion.",
+                detail="Question has student responses. Pass force=true to archive without losing student scores.",
             )
+        question.is_archived = True
+        await db.commit()
+        return {"status": "archived", "question_id": question_id}
     await db.delete(question)
     await db.commit()
     return {"status": "deleted", "question_id": question_id}
@@ -1359,6 +1452,50 @@ async def publish_coaching_exam(
     )
     db.add(persisted_exam)
     await db.flush()
+
+    # Snapshot active draft bank questions onto this published exam so clearing/uploading for a later exam NEVER wipes this exam's paper or scores!
+    if tenant_id is not None:
+        bank_questions = (
+            await db.execute(
+                select(Question)
+                .where(
+                    Question.institute_id == int(tenant_id),
+                    Question.exam_id.is_(None),
+                    Question.is_archived.is_(False),
+                )
+                .order_by(Question.id)
+            )
+        ).scalars().all()
+        if bank_questions:
+            db.add_all(
+                [
+                    Question(
+                        institute_id=int(tenant_id),
+                        exam_id=persisted_exam.id,
+                        subject_name=bq.subject_name,
+                        topic=bq.topic,
+                        difficulty=bq.difficulty,
+                        question_type=bq.question_type,
+                        marks=bq.marks,
+                        negative_marks=bq.negative_marks,
+                        explanation=bq.explanation,
+                        tags_json=bq.tags_json,
+                        source=bq.source,
+                        review_status=bq.review_status,
+                        created_by_user_id=bq.created_by_user_id,
+                        question_text=bq.question_text,
+                        option_a=bq.option_a,
+                        option_b=bq.option_b,
+                        option_c=bq.option_c,
+                        option_d=bq.option_d,
+                        correct_option=bq.correct_option,
+                        is_archived=False,
+                    )
+                    for bq in bank_questions
+                ]
+            )
+            await db.flush()
+
     await record_audit_log(
         db,
         action="COACHING_EXAM_PUBLISHED",
@@ -1602,8 +1739,17 @@ async def _build_coaching_submission_rows(
         await db.execute(select(Response).where(Response.student_id.in_(student_ids)))
     ).scalars().all()
     responses_by_student: dict[int, list[Response]] = {}
+    resp_q_ids: set[int] = set()
     for resp in all_responses:
         responses_by_student.setdefault(resp.student_id, []).append(resp)
+        resp_q_ids.add(resp.question_id)
+
+    all_resp_q_map: dict[int, str] = {}
+    if resp_q_ids:
+        rq_rows = (
+            await db.execute(select(Question.id, Question.correct_option).where(Question.id.in_(list(resp_q_ids))))
+        ).all()
+        all_resp_q_map = {int(qid): str(corr) for qid, corr in rq_rows}
 
     phone_rows = (
         await db.execute(
@@ -1692,13 +1838,14 @@ async def _build_coaching_submission_rows(
         if session is not None:
             session_responses = [
                 r for r in raw_responses
-                if (r.session_id == session.id or (target_exam_id is None and r.session_id is None))
-                and (not q_map or r.question_id in q_map)
+                if (r.session_id == session.id and (r.question_id in all_resp_q_map or not q_map or r.question_id in q_map))
+                or (target_exam_id is None and r.session_id is None and (not q_map or r.question_id in q_map))
             ]
         else:
             session_responses = [r for r in raw_responses if not q_map or r.question_id in q_map]
+        merged_q_map = {**all_resp_q_map, **q_map}
         answered = len(session_responses)
-        correct = sum(1 for r in session_responses if q_map.get(r.question_id) == r.selected_option)
+        correct = sum(1 for r in session_responses if merged_q_map.get(r.question_id) == r.selected_option)
         phone_count = (
             phone_count_by_session.get(session.id, 0)
             if session is not None and session.id in phone_count_by_session
@@ -1866,13 +2013,29 @@ async def export_coaching_results(
     )
 
 
-def _serialize_student_exam(ex: Exam) -> dict[str, Any]:
+def _serialize_student_exam(
+    ex: Exam,
+    now_utc: datetime | None = None,
+    completed_exam_ids: set[int] | None = None,
+) -> dict[str, Any]:
     proctor_cfg = {}
     if ex.proctor_config_json:
         try:
             proctor_cfg = json.loads(ex.proctor_config_json)
         except Exception:
             proctor_cfg = {}
+    sched = get_exam_schedule_state(ex, now_utc=now_utc)
+    sched_state = sched.get("state") or "OPEN"
+    is_time_over = (str(ex.status or "").upper() == "ENDED") or (sched_state == "ENDED")
+    is_attempted = bool(completed_exam_ids and ex.id in completed_exam_ids)
+    if is_attempted:
+        display_status = "COMPLETED"
+    elif is_time_over:
+        display_status = "TIME_OVER"
+    elif sched_state == "NOT_STARTED":
+        display_status = "UPCOMING"
+    else:
+        display_status = "LIVE"
     return {
         "id": ex.id,
         "slug": ex.slug,
@@ -1885,7 +2048,11 @@ def _serialize_student_exam(ex: Exam) -> dict[str, Any]:
         "negative_marking": ex.negative_marking,
         "max_attempts": ex.max_attempts,
         "status": ex.status,
-        "results_published": bool(ex.results_published),
+        "schedule_state": sched_state,
+        "is_time_over": is_time_over,
+        "attempted": is_attempted,
+        "display_status": display_status,
+        "results_published": True,
         "starts_at": ex.starts_at.isoformat() if ex.starts_at else None,
         "ends_at": ex.ends_at.isoformat() if ex.ends_at else None,
         "instructions": ex.instructions,
@@ -2018,10 +2185,11 @@ async def get_student_portal_summary(
 
     for ex in accessible_exams:
         sched_state = get_exam_schedule_state(ex, now_utc=now_utc).get("state")
-        serialized = _serialize_student_exam(ex)
-        if ex.id in ongoing_exam_ids:
+        serialized = _serialize_student_exam(ex, now_utc=now_utc, completed_exam_ids=completed_exam_ids)
+        is_ended_or_over = (ex.status == "ENDED") or (sched_state == "ENDED")
+        if (ex.id in ongoing_exam_ids) and not is_ended_or_over:
             exams_ongoing.append(serialized)
-        if ex.status == "ENDED" or sched_state == "ENDED" or ex.id in completed_exam_ids:
+        if is_ended_or_over or (ex.id in completed_exam_ids):
             exams_completed.append(serialized)
         elif ex.status != "DRAFT" and sched_state == "NOT_STARTED":
             exams_upcoming.append(serialized)
@@ -2054,10 +2222,12 @@ async def get_student_portal_summary(
         "institute_id": inst_id,
         "institute_name": institute_name,
         "shared_student_email": shared_student_email,
+        "server_time": now_utc.isoformat(),
         "available_exams": exams_available,
         "exams_upcoming": exams_upcoming,
         "exams_available": exams_available,
         "exams_ongoing": exams_ongoing,
+        "exams_past": exams_completed,
         "exams_completed": exams_completed,
         "completed_sessions": completed_summary,
     }
@@ -2090,18 +2260,34 @@ async def start_student_exam_session(
     enforce_exam_device_and_browser_policy(request, proctor_cfg)
     enforce_exam_schedule_window(exam)
 
-    active_sess = (
+    existing_exam_sessions = (
         await db.execute(
             select(ExamSession)
             .where(
                 ExamSession.student_id == student.id,
                 ExamSession.exam_id == exam.id,
-                ExamSession.end_time.is_(None),
             )
             .order_by(ExamSession.start_time.desc())
-            .limit(1)
         )
-    ).scalar_one_or_none()
+    ).scalars().all()
+    for ex_s in existing_exam_sessions:
+        _assert_session_unlocked(ex_s)
+
+    now_utc = datetime.now(timezone.utc)
+    active_sess = next((s for s in existing_exam_sessions if s.end_time is None), None)
+    if active_sess and active_sess.start_time is not None:
+        st = (
+            active_sess.start_time
+            if active_sess.start_time.tzinfo
+            else active_sess.start_time.replace(tzinfo=timezone.utc)
+        )
+        max_secs = max(60, int(exam.duration_minutes or 60) * 60) + int(
+            getattr(settings, "AUTO_SUBMIT_GRACE_SECONDS", 60) or 60
+        )
+        if (now_utc - st).total_seconds() > max_secs:
+            active_sess.end_time = now_utc
+            await db.commit()
+            active_sess = None
 
     if not active_sess:
         completed_cnt = (

@@ -28,6 +28,7 @@ from app.core.security import (
     hash_secret,
     is_super_admin_subject,
     require_student,
+    require_super_admin,
     verify_secret,
 )
 from app.db.models import (
@@ -951,6 +952,16 @@ class CoachingCandidateOnboard(BaseModel):
     contact: str | None = None
     coaching_name: str = Field(..., min_length=1, max_length=200)
     exam_id: str | None = None
+    device_id: str | None = Field(default=None, max_length=120)
+
+
+def _session_reentry_lock_message(sess: ExamSession) -> str | None:
+    if sess.status == "TERMINATED" or (sess.trust_score is not None and float(sess.trust_score) <= 30.0):
+        return "SESSION_TERMINATED: Aapka exam invigilator ya security threshold ke karan terminate ho chuka hai. Dobara start nahi kar sakte."
+    if bool(sess.is_frozen) or sess.status == "FROZEN":
+        reason = sess.freeze_reason or "Integrity verification chal rahi hai"
+        return f"SESSION_FROZEN: Aapka exam invigilator dwara freeze kiya gaya hai ({reason}). Teacher ke Unfreeze karne par hi aage badh payenge."
+    return None
 
 
 @router.post("/coaching-candidate-onboard", response_model=TokenResponse)
@@ -1027,8 +1038,46 @@ async def coaching_candidate_onboard(
             )
         ).scalar_one_or_none()
 
+    clean_device_id = (payload.device_id or request.headers.get("X-Device-Id") or "").strip()[:120] or None
+
+    # Enforce Device Lock for this exam so frozen/terminated/flagged users cannot bypass with fake names/rolls
+    if clean_device_id and exam_record is not None:
+        dev_sessions = (
+            await db.execute(
+                select(ExamSession)
+                .where(
+                    ExamSession.exam_id == exam_record.id,
+                    ExamSession.device_id == clean_device_id,
+                )
+                .order_by(ExamSession.start_time.desc())
+            )
+        ).scalars().all()
+        for ds in dev_sessions:
+            lock_msg = _session_reentry_lock_message(ds)
+            if lock_msg:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=lock_msg)
+            if ds.end_time is None and ds.trust_score is not None and float(ds.trust_score) < 85.0:
+                ds_stu = await db.get(Student, ds.student_id)
+                ds_base_roll = (
+                    re.sub(r"-[0-9A-F]{4}$", "", ds_stu.roll_no.split("#")[0].strip().upper())
+                    if ds_stu and ds_stu.roll_no
+                    else ""
+                )
+                ds_old_first = re.sub(r"[^a-z0-9]", "", (ds_stu.name or "").strip().lower().split()[0]) if (ds_stu and (ds_stu.name or "").strip()) else ""
+                ds_new_first = re.sub(r"[^a-z0-9]", "", name.strip().lower().split()[0]) if name.strip() else ""
+                same_person = bool(
+                    ds_stu
+                    and (ds_base_roll == roll_no or ds_stu.roll_no.strip().upper() == roll_no)
+                    and ((not ds_old_first) or (not ds_new_first) or (ds_old_first == ds_new_first))
+                )
+                if not same_person:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="SESSION_LOCKED: Is device par ek active exam session violation ke saath chal raha hai. Naya naam ya roll number daalkar bypass nahi kar sakte.",
+                    )
+
     if exam_record is not None:
-        # Check if an existing candidate already completed (or left an open session past ends_at)
+        # Check if an existing candidate already completed, got terminated/frozen, or left an open session past ends_at
         existing_stu = None
         if resolved_institute_id is not None:
             existing_stu = (
@@ -1064,34 +1113,28 @@ async def coaching_candidate_onboard(
             old_first = re.sub(r"[^a-z0-9]", "", (existing_stu.name or "").strip().lower().split()[0]) if (existing_stu.name or "").strip() else ""
             new_first = re.sub(r"[^a-z0-9]", "", name.strip().lower().split()[0]) if name.strip() else ""
             same_candidate = (not old_first) or (not new_first) or (old_first == new_first)
-            if same_candidate:
-                done_sess = (
-                    await db.execute(
-                        select(ExamSession)
-                        .where(
-                            ExamSession.student_id == existing_stu.id,
-                            ExamSession.exam_id == exam_record.id,
-                            ExamSession.end_time.is_not(None),
-                        )
-                        .order_by(ExamSession.end_time.desc())
-                        .limit(1)
+
+            roll_sessions = (
+                await db.execute(
+                    select(ExamSession)
+                    .where(
+                        ExamSession.student_id == existing_stu.id,
+                        ExamSession.exam_id == exam_record.id,
                     )
-                ).scalar_one_or_none()
+                    .order_by(ExamSession.start_time.desc())
+                )
+            ).scalars().all()
+            for rs in roll_sessions:
+                lock_msg = _session_reentry_lock_message(rs)
+                if lock_msg and (same_candidate or not clean_device_id or rs.device_id == clean_device_id):
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=lock_msg)
+
+            if same_candidate:
+                done_sess = next((s for s in roll_sessions if s.end_time is not None), None)
                 if not done_sess and exam_record.ends_at:
                     ea_utc = exam_record.ends_at if exam_record.ends_at.tzinfo else exam_record.ends_at.replace(tzinfo=timezone.utc)
                     if datetime.now(timezone.utc) > ea_utc:
-                        lingering = (
-                            await db.execute(
-                                select(ExamSession)
-                                .where(
-                                    ExamSession.student_id == existing_stu.id,
-                                    ExamSession.exam_id == exam_record.id,
-                                    ExamSession.end_time.is_(None),
-                                )
-                                .order_by(ExamSession.start_time.desc())
-                                .limit(1)
-                            )
-                        ).scalar_one_or_none()
+                        lingering = next((s for s in roll_sessions if s.end_time is None), None)
                         if lingering:
                             lingering.end_time = ea_utc
                             await db.commit()
@@ -1200,19 +1243,25 @@ async def coaching_candidate_onboard(
         if student.institute_id is None and resolved_institute_id is not None:
             student.institute_id = resolved_institute_id
 
-    # Prevent duplicate attempts per exam: check if candidate already completed THIS exam
-    dup_filters = [
-        ExamSession.student_id == student.id,
-        ExamSession.end_time.is_not(None),
-    ]
+    # Prevent duplicate attempts / bypassed locks per exam for this student
+    stu_exam_filters = [ExamSession.student_id == student.id]
     if exam_record is not None:
-        dup_filters.append(ExamSession.exam_id == exam_record.id)
+        stu_exam_filters.append(ExamSession.exam_id == exam_record.id)
     else:
-        dup_filters.append(ExamSession.exam_id.is_(None))
+        stu_exam_filters.append(ExamSession.exam_id.is_(None))
 
-    completed_session = (
-        await db.execute(select(ExamSession).where(*dup_filters).limit(1))
-    ).scalar_one_or_none()
+    stu_exam_sessions = (
+        await db.execute(
+            select(ExamSession).where(*stu_exam_filters).order_by(ExamSession.start_time.desc())
+        )
+    ).scalars().all()
+
+    for ses in stu_exam_sessions:
+        lock_msg = _session_reentry_lock_message(ses)
+        if lock_msg:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=lock_msg)
+
+    completed_session = next((s for s in stu_exam_sessions if s.end_time is not None), None)
     if completed_session:
         from app.api.exam import compute_session_mcq_result
 
@@ -1225,29 +1274,15 @@ async def coaching_candidate_onboard(
             },
         )
 
-    # Session reuse: only reuse an unfinished session belonging to THIS exam
-    active_filters = [
-        ExamSession.student_id == student.id,
-        ExamSession.end_time.is_(None),
-    ]
-    if exam_record is not None:
-        active_filters.append(ExamSession.exam_id == exam_record.id)
-    else:
-        active_filters.append(ExamSession.exam_id.is_(None))
-
-    active_session = (
-        await db.execute(
-            select(ExamSession)
-            .where(*active_filters)
-            .order_by(ExamSession.start_time.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    # Session reuse: reuse existing active session so lowered trust_score & elapsed time persist
+    active_session = next((s for s in stu_exam_sessions if s.end_time is None), None)
 
     if active_session:
         session = active_session
         session.ip_address = client_ip
         session.location = coaching_name_clean
+        if clean_device_id and not session.device_id:
+            session.device_id = clean_device_id
         if session.institute_id is None and resolved_institute_id is not None:
             session.institute_id = resolved_institute_id
         if session.exam_id is None and exam_record is not None:
@@ -1260,6 +1295,7 @@ async def coaching_candidate_onboard(
             exam_id=exam_record.id if exam_record else None,
             student_id=student.id,
             ip_address=client_ip,
+            device_id=clean_device_id,
             location=coaching_name_clean,
             network_isp=None,
             credit_consumed=consumed,
@@ -1640,10 +1676,11 @@ async def register_public_institute(
     payload: PublicInstituteRegister,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    _super_admin: dict[str, Any] = Depends(require_super_admin),
 ) -> dict[str, Any]:
-    """Allows a coaching/college owner to register an institute account (starts with 0 test credits until Super Admin allocates credits)."""
+    """Super-Admin-only institute creation endpoint (public self-registration disabled)."""
     client_ip = get_client_ip(request)
-    check_rate_limit(f"register-institute:{client_ip}", 10)
+    check_rate_limit(f"register-institute:{client_ip}", 30)
 
     clean_name = payload.name.strip()
     clean_username = re.sub(r"\s+", "", payload.username.strip().lower())

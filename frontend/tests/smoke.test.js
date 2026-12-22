@@ -293,7 +293,8 @@ test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and i
   assert.match(invigilatorClient, /sendHeartbeat\(\)/);
   assert.match(mobileLockdown, /ExamGuardInvigilatorClient/);
   assert.match(mainJs, /setTimeout\([\s\S]*URL\.revokeObjectURL/);
-  assert.match(loginHtml, /register-institute-form/);
+  assert.doesNotMatch(loginHtml, /id="register-institute-form"/);
+  assert.match(read("src/pages/super-admin.html"), /id="saCreateInstForm"/);
   assert.match(superAdminJs, /P\.showToast\(err\.message/);
   assert.match(adminLive, /\/v1\/invigilator\/\$\{encodeURIComponent\(examId\)\}\/matrix/);
   assert.match(mcqHtml, /maxAttemptQuestions/);
@@ -337,11 +338,25 @@ test("shared coaching student email login, self-set password, and unified studen
   assert.match(mainJs, /\/auth\/student-register-password/);
   assert.match(studentDash, /stuResultDetailModal/);
   assert.match(studentDash, /studentOverviewResults/);
+  assert.match(studentDash, /studentOverviewPast/);
+  assert.match(studentPortal, /isExamTimeExpired/);
+  assert.match(studentPortal, /exams_past/);
   assert.match(studentPortal, /openResultDetailModal/);
   assert.match(studentPortal, /q\.question \|\| q\.question_text/);
   assert.match(mainJs, /renderInlineMcqInstantResultCard/);
   assert.match(read("src/js/coding.js"), /Final Marks \(Instant Result\)/);
   assert.match(read("src/pages/mcq-exam.html"), /btnRetryFetchScore/);
+  assert.match(read("src/pages/mcq-exam.html"), /requestSingleCameraStream/);
+  assert.match(read("src/js/mobile_lockdown.js"), /ExamGuardCameraPromptActive/);
+  assert.match(read("src/js/invigilator_client.js"), /\/v1\/invigilator\/heartbeat/);
+  assert.match(read("src/js/invigilator_client.js"), /lockTerminatedScreen/);
+  assert.match(read("src/js/invigilator_client.js"), /examguard_lock_/);
+  assert.match(read("src/pages/mcq-exam.html"), /getPersistentDeviceId/);
+  assert.match(read("src/pages/mcq-exam.html"), /applyPersistentExamLockOverlay/);
+  assert.match(read("src/pages/admin-live.html"), /mergeCandidateState/);
+  assert.match(read("src/pages/admin-live.html"), /cockpitExamChooserModal/);
+  assert.match(read("src/pages/admin-live.html"), /\/v1\/invigilator\/exams/);
+  assert.match(read("src/pages/admin-live.html"), /selectCockpitExam/);
   assert.match(adminExtJs, /shared_student_email/);
 });
 

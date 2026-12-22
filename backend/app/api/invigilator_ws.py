@@ -12,11 +12,14 @@ from typing import Any, Dict, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import (
     INVIGILATOR_ROLES,
     consume_ws_ticket,
     decode_access_token,
+    get_exam_schedule_state,
     get_subject_institute_id,
     is_super_admin_subject,
     issue_ws_ticket,
@@ -24,8 +27,8 @@ from app.core.security import (
     require_student,
     require_tenant_institute_id,
 )
-from app.db.models import ExamSession
-from app.db.session import AsyncSessionLocal
+from app.db.models import Exam, ExamSession
+from app.db.session import AsyncSessionLocal, get_db
 from app.services.audit_service import record_audit_log
 
 logger = logging.getLogger(__name__)
@@ -45,12 +48,14 @@ class ExamSessionState:
         roll_no: str,
         name: str,
         institute_id: int | None = None,
+        exam_id: str | None = None,
     ):
         self.session_id = session_id
         self.candidate_id = candidate_id
         self.roll_no = roll_no
         self.name = name
         self.institute_id = institute_id
+        self.exam_id = exam_id
         self.trust_score: float = 100.0
         self.latest_violation: str | None = None
         self.thumbnail_base64: str | None = None
@@ -65,6 +70,7 @@ class ExamSessionState:
             "sessionId": self.session_id,
             "candidateId": self.candidate_id,
             "instituteId": self.institute_id,
+            "examId": self.exam_id,
             "rollNo": self.roll_no,
             "name": self.name,
             "trustScore": self.trust_score,
@@ -97,7 +103,7 @@ class RealtimeInvigilatorHub:
             self.exam_candidates[exam_id] = {}
         if session_id not in self.exam_candidates[exam_id]:
             self.exam_candidates[exam_id][session_id] = ExamSessionState(
-                session_id, candidate_id, roll_no, name, institute_id=institute_id
+                session_id, candidate_id, roll_no, name, institute_id=institute_id, exam_id=exam_id
             )
         else:
             state = self.exam_candidates[exam_id][session_id]
@@ -109,6 +115,8 @@ class RealtimeInvigilatorHub:
                 state.name = name
             if institute_id is not None:
                 state.institute_id = institute_id
+            if exam_id:
+                state.exam_id = exam_id
         return self.exam_candidates[exam_id][session_id]
 
     def list_candidates(
@@ -467,6 +475,32 @@ async def websocket_invigilator_endpoint(
         )
         cand_state.candidate_socket = websocket
 
+        # Sync authoritative lock/trust state from DB so reconnecting never bypasses freeze/termination/trust drop
+        if str(verified_sid).isdigit():
+            async with AsyncSessionLocal() as db:
+                db_sess = await db.get(ExamSession, int(verified_sid))
+                if db_sess:
+                    cand_state.trust_score = min(cand_state.trust_score, float(db_sess.trust_score))
+                    if db_sess.status == "TERMINATED":
+                        cand_state.is_terminated = True
+                    elif db_sess.is_frozen or db_sess.status == "FROZEN":
+                        cand_state.is_frozen = True
+                        cand_state.freeze_reason = db_sess.freeze_reason or cand_state.freeze_reason
+
+        if cand_state.is_terminated:
+            await websocket.send_text(json.dumps({
+                "type": "FORCE_TERMINATE",
+                "sessionId": verified_sid,
+                "reason": "Session has been permanently terminated.",
+            }))
+        elif cand_state.is_frozen:
+            await websocket.send_text(json.dumps({
+                "type": "TOGGLE_SESSION_FREEZE",
+                "sessionId": verified_sid,
+                "isFrozen": True,
+                "reason": cand_state.freeze_reason or "Session frozen by invigilator.",
+            }))
+
         try:
             while True:
                 data = await websocket.receive_text()
@@ -474,8 +508,9 @@ async def websocket_invigilator_endpoint(
                 event_type = msg.get("type")
 
                 if event_type == "CANDIDATE_HEARTBEAT":
-                    cand_state.trust_score = float(msg.get("trustScore", cand_state.trust_score))
-                    cand_state.latest_violation = msg.get("latestViolation")
+                    if "trustScore" in msg and msg.get("trustScore") is not None:
+                        cand_state.trust_score = min(float(cand_state.trust_score), float(msg.get("trustScore")))
+                    cand_state.latest_violation = msg.get("latestViolation") or cand_state.latest_violation
                     cand_state.thumbnail_base64 = msg.get("thumbnailBase64") or cand_state.thumbnail_base64
                     cand_state.last_heartbeat = datetime.now(timezone.utc)
 
@@ -508,6 +543,77 @@ class InterveneRequest(BaseModel):
     message: str | None = None
     reason: str | None = None
     audioBase64: str | None = None
+
+
+class HeartbeatRestRequest(BaseModel):
+    examId: str = "ALL"
+    sessionId: str | None = None
+    candidateId: str | None = None
+    rollNo: str | None = None
+    name: str | None = None
+    trustScore: float | None = None
+    latestViolation: str | None = None
+    thumbnailBase64: str | None = None
+
+
+@rest_router.post("/heartbeat")
+async def post_candidate_heartbeat_rest(
+    payload: HeartbeatRestRequest,
+    student: dict[str, Any] = Depends(require_student),
+) -> dict[str, Any]:
+    """REST fallback for live cockpit heartbeat & camera thumbnail when WebSocket is blocked."""
+    verified_sid = str(student.get("session_id") or payload.sessionId or "")
+    if not verified_sid:
+        raise HTTPException(status_code=400, detail="Missing active session_id")
+    verified_cid = str(student.get("student_id") or payload.candidateId or "CANDIDATE")
+    verified_roll = str(student.get("roll_no") or payload.rollNo or "N/A")
+    verified_name = str(student.get("candidate_name") or payload.name or "Candidate")
+    verified_inst_id = get_subject_institute_id(student)
+    exam_key = (payload.examId or "ALL").strip() or "ALL"
+
+    cand_state = hub.get_or_create_candidate(
+        exam_id=exam_key,
+        session_id=verified_sid,
+        candidate_id=verified_cid,
+        roll_no=verified_roll,
+        name=verified_name,
+        institute_id=verified_inst_id,
+    )
+    if str(verified_sid).isdigit():
+        async with AsyncSessionLocal() as db:
+            db_sess = await db.get(ExamSession, int(verified_sid))
+            if db_sess:
+                cand_state.trust_score = min(cand_state.trust_score, float(db_sess.trust_score))
+                if db_sess.status == "TERMINATED":
+                    cand_state.is_terminated = True
+                else:
+                    cand_state.is_frozen = bool(db_sess.is_frozen or db_sess.status == "FROZEN")
+                    cand_state.freeze_reason = db_sess.freeze_reason if cand_state.is_frozen else None
+
+    if payload.trustScore is not None:
+        cand_state.trust_score = min(float(cand_state.trust_score), float(payload.trustScore))
+    if payload.latestViolation is not None:
+        cand_state.latest_violation = payload.latestViolation
+    if payload.thumbnailBase64:
+        cand_state.thumbnail_base64 = payload.thumbnailBase64
+    cand_state.last_heartbeat = datetime.now(timezone.utc)
+
+    await hub.broadcast_to_invigilators(
+        exam_key,
+        {
+            "type": "CANDIDATE_HEARTBEAT",
+            "candidate": cand_state.to_dict(),
+        },
+        institute_id=verified_inst_id,
+    )
+    return {
+        "status": "ok",
+        "sessionId": verified_sid,
+        "isFrozen": cand_state.is_frozen,
+        "freezeReason": cand_state.freeze_reason,
+        "isTerminated": cand_state.is_terminated,
+        "trustScore": cand_state.trust_score,
+    }
 
 
 @rest_router.post("/ws-ticket")
@@ -547,6 +653,91 @@ async def create_candidate_ws_ticket(
         }
     )
     return {"ticket": ticket, "expiresInSeconds": 60}
+
+
+@rest_router.get("/exams")
+async def list_cockpit_selectable_exams(
+    db: AsyncSession = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_invigilator),
+) -> dict[str, Any]:
+    """Lists tenant-scoped exams with live candidate counts so invigilators can choose one exam before opening cockpit."""
+    tenant_id = require_tenant_institute_id(admin)
+    stmt = select(Exam).where(Exam.status != "CANCELLED").order_by(Exam.id.desc()).limit(60)
+    if tenant_id is not None:
+        stmt = stmt.where(Exam.institute_id == int(tenant_id))
+    exams = (await db.execute(stmt)).scalars().all()
+
+    sess_stmt = (
+        select(ExamSession.exam_id, func.count(ExamSession.id))
+        .where(
+            ExamSession.exam_id.is_not(None),
+            ExamSession.end_time.is_(None),
+            ExamSession.status != "TERMINATED",
+        )
+        .group_by(ExamSession.exam_id)
+    )
+    if tenant_id is not None:
+        sess_stmt = sess_stmt.where(ExamSession.institute_id == int(tenant_id))
+    db_active_counts = {int(eid): int(cnt) for eid, cnt in (await db.execute(sess_stmt)).all()}
+
+    now_utc = datetime.now(timezone.utc)
+    out = []
+    seen_buckets = set()
+    for ex in exams:
+        sched = get_exam_schedule_state(ex, now_utc=now_utc)
+        sched_state = sched.get("state") or "OPEN"
+        ws_live_slug = len(hub.list_candidates(ex.slug, institute_id=tenant_id))
+        ws_live_id = len(hub.list_candidates(str(ex.id), institute_id=tenant_id)) if str(ex.id) != ex.slug else 0
+        ws_live = ws_live_slug + ws_live_id
+        seen_buckets.add(ex.slug)
+        seen_buckets.add(str(ex.id))
+        db_live = db_active_counts.get(int(ex.id), 0)
+        is_live = (sched_state == "OPEN") or (ws_live > 0)
+        out.append({
+            "id": ex.id,
+            "slug": ex.slug,
+            "title": ex.title,
+            "coaching_name": ex.coaching_name,
+            "exam_mode": ex.exam_mode,
+            "status": ex.status,
+            "schedule_state": sched_state,
+            "is_live": is_live,
+            "live_count": max(ws_live, db_live) if is_live else ws_live,
+            "db_active_count": db_live,
+            "starts_at": ex.starts_at.isoformat() if ex.starts_at else None,
+            "ends_at": ex.ends_at.isoformat() if ex.ends_at else None,
+        })
+
+    # Include any active ad-hoc / standalone buckets not yet matching an Exam row
+    for bucket_key in list(hub.exam_candidates.keys()):
+        if bucket_key in seen_buckets or bucket_key == "ALL":
+            continue
+        cands = hub.list_candidates(bucket_key, institute_id=tenant_id)
+        if not cands:
+            continue
+        out.append({
+            "id": None,
+            "slug": bucket_key,
+            "title": "General Assessment" if bucket_key == "exam_default" else bucket_key,
+            "coaching_name": "",
+            "exam_mode": "MCQ",
+            "status": "LIVE",
+            "schedule_state": "OPEN",
+            "is_live": True,
+            "live_count": len(cands),
+            "db_active_count": 0,
+            "starts_at": None,
+            "ends_at": None,
+        })
+
+    out.sort(
+        key=lambda item: (
+            0 if item["is_live"] else (1 if item["schedule_state"] == "NOT_STARTED" else 2),
+            -int(item["live_count"]),
+        )
+    )
+    total_all = len(hub.list_candidates("ALL", institute_id=tenant_id))
+    return {"exams": out, "total_all_live": total_all}
 
 
 @rest_router.get("/{exam_id}/matrix")

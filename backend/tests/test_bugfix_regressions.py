@@ -195,9 +195,21 @@ def test_100_questions_scoping_60_solved_score_and_excel_export(client):
 def test_institute_registrations_and_live_cockpit_trust_score_drops(client):
     import asyncio
 
-    # 1. Public self-registration creates institute with 0 credits and allows immediate admin login
+    # 1. Public self-registration must be BLOCKED; only Super Admin can create institutes
+    anon_pub = client.post(
+        "/api/auth/register-institute",
+        json={
+            "name": "Unauthorized Public Academy",
+            "username": "unauthpub1",
+            "password": "Password123",
+        },
+    )
+    assert anon_pub.status_code in (401, 403), anon_pub.text
+
+    sa_hdr = _super_admin_headers(client)
     pub = client.post(
         "/api/auth/register-institute",
+        headers=sa_hdr,
         json={
             "name": "Bright Future Academy",
             "username": "brightfuture",
@@ -216,8 +228,15 @@ def test_institute_registrations_and_live_cockpit_trust_score_drops(client):
     inst_id = login_pub.json()["institute_id"]
     inst_hdr = {"Authorization": f"Bearer {login_pub.json()['access_token']}"}
 
+    # Regular coaching admin cannot create new institutes either
+    non_sa = client.post(
+        "/api/auth/register-institute",
+        headers=inst_hdr,
+        json={"name": "Rogue Sub Academy", "username": "roguesub", "password": "Password123"},
+    )
+    assert non_sa.status_code == 403, non_sa.text
+
     # 2. Super Admin creation with special chars / similar slug must not collide
-    sa_hdr = _super_admin_headers(client)
     a1 = client.post(
         "/api/admin/institutes",
         headers=sa_hdr,
@@ -1004,6 +1023,429 @@ def test_shared_coaching_student_email_password_login_and_unified_portal(client)
     assert res_obj["percentage"] == 100.0
     assert res_obj["question_breakdown"][0]["question"] == "5 + 5 = ?"
     assert res_obj["question_breakdown"][0]["your_option"] == "A"
+
+    # 7. REST heartbeat fallback persists thumbnail & trust score to cockpit matrix even without WebSocket
+    hb = client.post(
+        "/api/v1/invigilator/heartbeat",
+        headers=run_hdr,
+        json={
+            "examId": live_pub["slug"],
+            "trustScore": 88.5,
+            "thumbnailBase64": "data:image/webp;base64,UklGRh4AAABXRUJQVlA4",
+        },
+    )
+    assert hb.status_code == 200, hb.text
+    matrix = client.get(f"/api/v1/invigilator/{live_pub['slug']}/matrix", headers=adm_hdr)
+    assert matrix.status_code == 200, matrix.text
+    cands = matrix.json()["candidates"]
+    assert any(c.get("thumbnailBase64") == "data:image/webp;base64,UklGRh4AAABXRUJQVlA4" for c in cands)
+
+
+def test_frozen_terminated_and_low_trust_sessions_cannot_restart_via_link(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Anti Reentry Security Inst", "username": "antireentry1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "antireentry1", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+    now = datetime.now(timezone.utc)
+    pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Anti Reentry Security Inst",
+            "exam_title": "Strict Lock Exam",
+            "duration_minutes": 60,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=55)).isoformat(),
+        },
+    ).json()
+
+    async def seed_q():
+        async with AsyncSessionLocal() as db:
+            q = Question(
+                institute_id=inst_id,
+                exam_id=pub["exam_id"],
+                question_text="Lock check Q1",
+                option_a="A",
+                option_b="B",
+                option_c="C",
+                option_d="D",
+                correct_option="A",
+            )
+            db.add(q)
+            await db.commit()
+            return q.id
+
+    qid = asyncio.run(seed_q())
+
+    # 1. Student onboards with device_id
+    onb1 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={
+            "name": "Cheater Kumar",
+            "roll_no": "CH-01",
+            "coaching_name": "Anti Reentry Security Inst",
+            "exam_id": pub["slug"],
+            "device_id": "dev-phone-991",
+        },
+    )
+    assert onb1.status_code == 200, onb1.text
+    sid = onb1.json()["session_id"]
+    stu_hdr = {"Authorization": f"Bearer {onb1.json()['access_token']}"}
+
+    # Drop trust score via violation log (< 85) and verify device cannot switch to fake roll
+    v1 = client.post(
+        "/api/v1/proctor/violation-log",
+        headers=stu_hdr,
+        json={
+            "candidateId": "CH-01",
+            "examId": pub["slug"],
+            "sessionId": str(sid),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "violationType": "MOBILE_PHONE_DETECTED",
+            "currentScore": 75.0,
+        },
+    )
+    assert v1.status_code == 201, v1.text
+    fake_while_flagged = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={
+            "name": "Fake Person",
+            "roll_no": "CH-FAKE",
+            "coaching_name": "Anti Reentry Security Inst",
+            "exam_id": pub["slug"],
+            "device_id": "dev-phone-991",
+        },
+    )
+    assert fake_while_flagged.status_code == 403
+    assert "SESSION_LOCKED" in fake_while_flagged.json()["detail"]
+
+    # 2. Invigilator FREEZES candidate
+    frz = client.post(
+        f"/api/v1/invigilator/{pub['slug']}/intervene",
+        headers=adm_hdr,
+        json={"action": "FREEZE", "sessionId": str(sid), "reason": "Checking secondary phone"},
+    )
+    assert frz.status_code == 200, frz.text
+
+    # Frozen session blocks /answers, reports is_frozen on /session-status, and blocks link re-entry
+    assert client.post("/api/exam/answers", headers=stu_hdr, json={"question_id": qid, "selected_option": "A"}).status_code == 403
+    assert client.get("/api/exam/session-status", headers=stu_hdr).json()["is_frozen"] is True
+    for payload in [
+        {"name": "Cheater Kumar", "roll_no": "CH-01", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"], "device_id": "dev-phone-991"},
+        {"name": "Fake Name", "roll_no": "CH-01", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"]},
+        {"name": "Another Fake", "roll_no": "CH-999", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"], "device_id": "dev-phone-991"},
+    ]:
+        blk = client.post("/api/auth/coaching-candidate-onboard", json=payload)
+        assert blk.status_code == 403, blk.text
+        assert "SESSION_FROZEN" in blk.json()["detail"]
+
+    # 3. Invigilator UNFREEZES candidate -> same student can resume cleanly with reduced trust score
+    unfrz = client.post(
+        f"/api/v1/invigilator/{pub['slug']}/intervene",
+        headers=adm_hdr,
+        json={"action": "UNFREEZE", "sessionId": str(sid)},
+    )
+    assert unfrz.status_code == 200, unfrz.text
+    resumed = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Cheater Kumar", "roll_no": "CH-01", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"], "device_id": "dev-phone-991"},
+    )
+    assert resumed.status_code == 200, resumed.text
+    st_after = client.get("/api/exam/session-status", headers={"Authorization": f"Bearer {resumed.json()['access_token']}"}).json()
+    assert st_after["is_frozen"] is False
+    assert st_after["trust_score"] == 75.0
+
+    # 4. Invigilator TERMINATES candidate -> permanently locked even with fake name/roll/no device_id
+    term = client.post(
+        f"/api/v1/invigilator/{pub['slug']}/intervene",
+        headers=adm_hdr,
+        json={"action": "TERMINATE", "sessionId": str(sid), "reason": "Caught cheating"},
+    )
+    assert term.status_code == 200, term.text
+    assert client.get("/api/exam/session-status", headers=stu_hdr).json()["is_terminated"] is True
+    for payload in [
+        {"name": "Cheater Kumar", "roll_no": "CH-01", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"], "device_id": "dev-phone-991"},
+        {"name": "Imposter", "roll_no": "CH-01", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"]},
+        {"name": "New Roll Fake", "roll_no": "CH-888", "coaching_name": "Anti Reentry Security Inst", "exam_id": pub["slug"], "device_id": "dev-phone-991"},
+    ]:
+        blk = client.post("/api/auth/coaching-candidate-onboard", json=payload)
+        assert blk.status_code == 403, blk.text
+        assert "SESSION_TERMINATED" in blk.json()["detail"]
+
+
+def test_student_dashboard_moves_expired_exam_to_past_and_blocks_restart(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Time Window Portal Inst", "username": "twportal1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "twportal1", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+    usage = client.get("/api/admin/usage", headers=adm_hdr).json()
+    shared_email = usage["shared_student_email"]
+
+    now = datetime.now(timezone.utc)
+    past_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Time Window Portal Inst",
+            "exam_title": "Expired Morning Exam",
+            "duration_minutes": 45,
+            "starts_at": (now - timedelta(hours=3)).isoformat(),
+            "ends_at": (now - timedelta(minutes=2)).isoformat(),
+        },
+    ).json()
+    live_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Time Window Portal Inst",
+            "exam_title": "Active Current Exam",
+            "duration_minutes": 60,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=50)).isoformat(),
+        },
+    ).json()
+    up_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Time Window Portal Inst",
+            "exam_title": "Future Evening Exam",
+            "duration_minutes": 60,
+            "starts_at": (now + timedelta(hours=2)).isoformat(),
+            "ends_at": (now + timedelta(hours=3)).isoformat(),
+        },
+    ).json()
+
+    reg = client.post(
+        "/api/auth/student-register-password",
+        json={
+            "coaching_email": shared_email,
+            "name": "Portal Watcher",
+            "roll_no": "TW-01",
+            "password": "Password123",
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    stu_hdr = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    summary = client.get("/api/exam/student/portal-summary", headers=stu_hdr).json()
+    avail_ids = {x["id"] for x in summary["exams_available"]}
+    up_ids = {x["id"] for x in summary["exams_upcoming"]}
+    past_ids = {x["id"] for x in summary["exams_past"]}
+    ongoing_ids = {x["id"] for x in summary["exams_ongoing"]}
+
+    assert live_pub["exam_id"] in avail_ids
+    assert up_pub["exam_id"] in up_ids
+    assert past_pub["exam_id"] in past_ids
+    assert past_pub["exam_id"] not in avail_ids
+    assert past_pub["exam_id"] not in ongoing_ids
+
+    past_card = next(x for x in summary["exams_past"] if x["id"] == past_pub["exam_id"])
+    assert past_card["is_time_over"] is True
+    assert past_card["display_status"] == "TIME_OVER"
+
+    # Attempting to start the expired exam from student dashboard is rejected with 403 EXAM_ENDED
+    try_past = client.post(f"/api/exam/student/exams/{past_pub['exam_id']}/start", headers=stu_hdr)
+    assert try_past.status_code == 403, try_past.text
+    assert "EXAM_ENDED" in try_past.json()["detail"]
+
+    # Attempting to start the upcoming exam early is also rejected with 403 EXAM_NOT_STARTED
+    try_up = client.post(f"/api/exam/student/exams/{up_pub['exam_id']}/start", headers=stu_hdr)
+    assert try_up.status_code == 403, try_up.text
+    assert "EXAM_NOT_STARTED" in try_up.json()["detail"]
+
+
+def test_cockpit_selectable_exams_and_per_exam_student_isolation(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Cockpit Selector Inst", "username": "cockpitinst1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "cockpitinst1", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+    now = datetime.now(timezone.utc)
+    math_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Cockpit Selector Inst",
+            "exam_title": "Math Batch Live",
+            "duration_minutes": 60,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=55)).isoformat(),
+        },
+    ).json()
+    phys_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Cockpit Selector Inst",
+            "exam_title": "Physics Batch Live",
+            "duration_minutes": 60,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=55)).isoformat(),
+        },
+    ).json()
+
+    s1 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Math Student", "roll_no": "M-01", "coaching_name": "Cockpit Selector Inst", "exam_id": math_pub["slug"]},
+    ).json()
+    s2 = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Physics Student", "roll_no": "P-01", "coaching_name": "Cockpit Selector Inst", "exam_id": phys_pub["slug"]},
+    ).json()
+
+    assert client.post(
+        "/api/v1/invigilator/heartbeat",
+        headers={"Authorization": f"Bearer {s1['access_token']}"},
+        json={"examId": math_pub["slug"], "trustScore": 100.0},
+    ).status_code == 200
+    assert client.post(
+        "/api/v1/invigilator/heartbeat",
+        headers={"Authorization": f"Bearer {s2['access_token']}"},
+        json={"examId": phys_pub["slug"], "trustScore": 95.0},
+    ).status_code == 200
+
+    exams_res = client.get("/api/v1/invigilator/exams", headers=adm_hdr)
+    assert exams_res.status_code == 200, exams_res.text
+    exams_map = {e["slug"]: e for e in exams_res.json()["exams"]}
+    assert math_pub["slug"] in exams_map
+    assert phys_pub["slug"] in exams_map
+    assert exams_map[math_pub["slug"]]["live_count"] >= 1
+    assert exams_map[phys_pub["slug"]]["live_count"] >= 1
+
+    math_matrix = client.get(f"/api/v1/invigilator/{math_pub['slug']}/matrix", headers=adm_hdr).json()["candidates"]
+    phys_matrix = client.get(f"/api/v1/invigilator/{phys_pub['slug']}/matrix", headers=adm_hdr).json()["candidates"]
+
+    assert [c["rollNo"] for c in math_matrix] == ["M-01"]
+    assert math_matrix[0]["examId"] == math_pub["slug"]
+    assert [c["rollNo"] for c in phys_matrix] == ["P-01"]
+    assert phys_matrix[0]["examId"] == phys_pub["slug"]
+
+
+def test_clearing_question_bank_preserves_prior_exam_questions_and_scores(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Preserve Bank History Inst", "username": "preservehist1", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "preservehist1", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+    # 1. Upload 5 Sanskrit questions into shared bank and publish Exam 1
+    sanskrit_qs = [
+        {"question_text": f"Sanskrit Q{i+1}", "option_a": "A1", "option_b": "B1", "option_c": "C1", "option_d": "D1", "correct_option": "A"}
+        for i in range(5)
+    ]
+    assert client.post("/api/exam/admin/questions/bulk", headers=adm_hdr, json=sanskrit_qs).status_code == 200
+    now = datetime.now(timezone.utc)
+    ex1 = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Preserve Bank History Inst",
+            "exam_title": "Sanskrit Exam 1",
+            "duration_minutes": 45,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=55)).isoformat(),
+        },
+    ).json()
+
+    # Student joins Sanskrit Exam 1 and gets 4/5 right
+    onb = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Sita Verma", "roll_no": "SK-01", "coaching_name": "Preserve Bank History Inst", "exam_id": ex1["slug"]},
+    ).json()
+    s1_hdr = {"Authorization": f"Bearer {onb['access_token']}"}
+    q_list = client.get("/api/exam/questions", headers=s1_hdr).json()
+    assert len(q_list) == 5
+    for idx, q in enumerate(q_list):
+        ans = "A" if idx < 4 else "B"
+        assert client.post("/api/exam/answers", headers=s1_hdr, json={"question_id": q["id"], "selected_option": ans}).status_code == 200
+    assert client.post("/api/exam/timestamp?event=EXAM_END", headers=s1_hdr).status_code == 200
+
+    # 2. Teacher clears Question Bank and uploads 5 new Social Science questions + publishes Exam 2
+    clr = client.delete("/api/exam/admin/questions/all", headers=adm_hdr)
+    assert clr.status_code == 200, clr.text
+    social_qs = [
+        {"question_text": f"Social Q{i+1}", "option_a": "A2", "option_b": "B2", "option_c": "C2", "option_d": "D2", "correct_option": "B"}
+        for i in range(5)
+    ]
+    assert client.post("/api/exam/admin/questions/bulk", headers=adm_hdr, json=social_qs).status_code == 200
+    bank_now = client.get("/api/exam/admin/questions", headers=adm_hdr).json()
+    assert len(bank_now) == 5
+    assert all(q["question"].startswith("Social Q") for q in bank_now)
+
+    # 3. Prior Sanskrit Exam 1 scores MUST still be 4/5 (80.0%), NOT 0!
+    subs1 = client.get(f"/api/exam/admin/coaching-submissions?exam_id={ex1['exam_id']}", headers=adm_hdr).json()
+    assert len(subs1) == 1
+    assert subs1[0]["total_questions"] == 5
+    assert subs1[0]["answered_count"] == 5
+    assert subs1[0]["correct_count"] == 4
+    assert subs1[0]["score_percentage"] == 80.0
+
+    # Also verify student's own /exam/student/results keeps 80.0%
+    stu_res = client.get("/api/exam/student/results", headers=s1_hdr).json()
+    assert len(stu_res) == 1
+    assert stu_res[0]["correct_count"] == 4
+    assert stu_res[0]["percentage"] == 80.0
+
+
+
+
 
 
 

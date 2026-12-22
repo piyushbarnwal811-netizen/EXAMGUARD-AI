@@ -83,6 +83,20 @@
 
           <!-- INSTITUTES -->
           <section class="portal-section" id="sec-institutes">
+            <div class="card" style="margin-bottom:16px;">
+              <h3 style="margin-top:0;">🏛️ Create New Coaching / Institute (Super Admin Only)</h3>
+              <form id="saCreateInstForm" class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
+                <label>Institute Name <input name="name" required minlength="2" placeholder="e.g. Target Topper Classes" /></label>
+                <label>Login Username (ID) <input name="username" required minlength="3" placeholder="e.g. targettopper" /></label>
+                <label>Password (min 6) <input name="password" type="password" required minlength="6" placeholder="••••••••" /></label>
+                <label>Contact Person <input name="contact_person" placeholder="Director Name" /></label>
+                <label>Mobile / Phone <input name="phone" type="tel" placeholder="9876543210" /></label>
+                <label>Email (Optional) <input name="email" type="email" placeholder="owner@institute.com" /></label>
+                <div style="display:flex; align-items:flex-end;">
+                  <button type="submit" class="button" style="width:100%;">➕ Create Institute</button>
+                </div>
+              </form>
+            </div>
             <div class="card" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                 <input type="text" id="saInstSearch" placeholder="Search institute name, code, email..." style="min-width:240px;" />

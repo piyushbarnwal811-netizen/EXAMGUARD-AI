@@ -480,6 +480,11 @@
         </div>
 
         <div class="cockpit-meta-strip">
+          <button type="button" class="cockpit-pill" id="btnSwitchCockpitExam" style="cursor:pointer;background:rgba(56,189,248,0.14);border-color:rgba(56,189,248,0.45);color:#38bdf8;" title="Change which exam you are monitoring">
+            <span>📘 Exam:</span>
+            <strong id="cockpitActiveExamLabel">Select Exam</strong>
+            <span style="opacity:0.85;">▾</span>
+          </button>
           <div class="cockpit-pill">
             <span>Candidates:</span>
             <strong id="counterActive">0 / 50</strong>
@@ -488,6 +493,11 @@
             <span>⚠️ Critical:</span>
             <strong id="counterCritical">0</strong>
           </div>
+          <button type="button" class="cockpit-pill" id="btnSwitchCockpitExam" style="cursor:pointer;background:rgba(56,189,248,0.14);border-color:rgba(56,189,248,0.45);color:#38bdf8;" title="Change which exam you are monitoring">
+            <span>📘 Exam:</span>
+            <strong id="cockpitActiveExamLabel">Select Exam</strong>
+            <span style="opacity:0.85;">▾</span>
+          </button>
           <div class="cockpit-pill">
             <span>Avg Trust:</span>
             <strong id="counterAvgTrust">100%</strong>
@@ -547,6 +557,30 @@
 
       <!-- 1:50 Matrix Grid Container -->
       <main id="matrixGrid" class="matrix-grid"></main>
+    </div>
+
+    <!-- PRE-LAUNCH EXAM SELECTOR MODAL -->
+    <div id="cockpitExamChooserModal" class="cockpit-modal-backdrop" style="display:none;z-index:10050;">
+      <div class="cockpit-modal" style="max-width:640px;max-height:85vh;display:flex;flex-direction:column;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:1.2rem;color:#fff;">📡 Kis Exam ka Live Cockpit Dekhna Hai?</h3>
+            <p class="muted" style="font-size:0.8rem;margin:4px 0 0;">Sirf chune hue exam ke students dikhenge (multiple exams mix nahi honge).</p>
+          </div>
+          <button type="button" id="closeExamChooserBtn" style="display:none;background:none;border:none;color:#94a3b8;font-size:18px;cursor:pointer;">✕</button>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+          <input type="text" id="chooserExamSearch" placeholder="Exam title ya coaching search karein..." style="flex:1;background:#090d16;border:1px solid #334155;border-radius:8px;padding:9px 12px;color:#fff;font-size:0.84rem;" />
+          <button type="button" id="refreshChooserExamsBtn" class="button button-secondary btn-sm">🔄 Refresh</button>
+        </div>
+        <div id="chooserExamList" style="overflow-y:auto;max-height:48vh;display:grid;gap:10px;padding-right:4px;">
+          <p class="muted" style="text-align:center;padding:24px 0;">⏳ Loading active exams...</p>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.2);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <span class="muted" style="font-size:0.76rem;">Multiple running exams ek saath dekhne ke liye:</span>
+          <button type="button" id="btnPickAllExamsCombined" class="button button-secondary btn-sm">🌐 View All Exams Combined</button>
+        </div>
+      </div>
     </div>
 
     <!-- VOICE WARNING MODAL -->
@@ -636,7 +670,18 @@
         }
 
         const query = new URLSearchParams(window.location.search);
-        const examId = query.get("examId") || query.get("exam_id") || query.get("id") || "ALL";
+        const explicitExamParam = query.get("examId") || query.get("exam_id") || query.get("id") || "";
+        let examId = explicitExamParam || "ALL";
+        let activeExamTitle = explicitExamParam || "All Exams";
+        const examTitleBySlug = new Map();
+        const cockpitActiveExamLabel = document.getElementById("cockpitActiveExamLabel");
+        const examChooserModal = document.getElementById("cockpitExamChooserModal");
+        const chooserExamList = document.getElementById("chooserExamList");
+        const chooserExamSearch = document.getElementById("chooserExamSearch");
+        const closeExamChooserBtn = document.getElementById("closeExamChooserBtn");
+        let cachedSelectableExams = [];
+        let matrixPollTimer = null;
+        let cockpitStarted = false;
 
         function resolveApiBase() {
           const stored = (localStorage.getItem("examguard_api_base") || "").trim().replace(/\/$/, "");
@@ -757,6 +802,9 @@
             const safeSession = escapeHtml(c.sessionId);
             const safeViolation = escapeHtml(c.latestViolation);
             const initials = escapeHtml((c.name || "S").split(' ').filter(Boolean).map(p => p[0]).slice(0, 2).join('') || "S");
+            const candExamLabel = (examId === "ALL" && c.examId)
+              ? `<span style="font-size:0.65rem;color:#38bdf8;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.28);padding:2px 6px;border-radius:6px;margin-left:4px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📘 ${escapeHtml(examTitleBySlug.get(c.examId) || c.examId)}</span>`
+              : "";
             
             return `
               <div class="candidate-card ${isCrit ? "is-critical" : ""} ${c.isFrozen ? "is-frozen" : ""} ${c.isTerminated ? "is-terminated" : ""}" data-session="${safeSession}">
@@ -764,6 +812,7 @@
                   <div class="card-header-left">
                     <span class="card-roll">${safeRoll}</span>
                     <span class="card-name">${safeName}</span>
+                    ${candExamLabel}
                   </div>
                   <div class="score-pill ${scoreClass}">
                     <span>🛡️</span>
@@ -776,7 +825,7 @@
                     ? `<img src="${c.thumbnailBase64}" alt="${safeName}" />`
                     : `<div class="thumbnail-placeholder">
                          <div class="placeholder-avatar">${initials}</div>
-                         <span>POLLING (8s)</span>
+                         <span>📷 Waiting for Cam…</span>
                        </div>`
                   }
 
@@ -816,6 +865,14 @@
               </div>
             `;
           }).join("");
+        }
+
+        function mergeCandidateState(prev, next) {
+          if (!prev) return next;
+          const keptThumb = next && next.thumbnailBase64 ? next.thumbnailBase64 : prev.thumbnailBase64;
+          const merged = Object.assign({}, prev, next);
+          if (keptThumb) merged.thumbnailBase64 = keptThumb;
+          return merged;
         }
 
         function scheduleRenderMatrix() {
@@ -1033,15 +1090,18 @@
               try {
                 const data = JSON.parse(event.data);
                 if (data.type === "INITIAL_MATRIX_STATE" && data.candidates && data.candidates.length) {
-                  const map = new Map(candidates.map(c => [c.sessionId, c]));
-                  data.candidates.forEach(c => map.set(c.sessionId, c));
+                  const map = new Map(candidates.map(c => [String(c.sessionId), c]));
+                  data.candidates.forEach(c => {
+                    const key = String(c.sessionId);
+                    map.set(key, mergeCandidateState(map.get(key), c));
+                  });
                   candidates = Array.from(map.values());
                   renderMatrix();
                 } else if (data.type === "CANDIDATE_HEARTBEAT" && data.candidate) {
                   const cand = data.candidate;
                   const idx = candidates.findIndex(c => c.sessionId === cand.sessionId);
                   if (idx >= 0) {
-                    candidates[idx] = Object.assign(candidates[idx], cand);
+                    candidates[idx] = mergeCandidateState(candidates[idx], cand);
                   } else {
                     candidates.unshift(cand);
                   }
@@ -1126,11 +1186,85 @@
           }
         }
 
-        renderMatrix();
-        connectWs();
+        function renderChooserExamList() {
+          if (!chooserExamList) return;
+          const q = (chooserExamSearch?.value || "").trim().toLowerCase();
+          const filtered = cachedSelectableExams.filter((ex) =>
+            !q ||
+            (ex.title || "").toLowerCase().includes(q) ||
+            (ex.slug || "").toLowerCase().includes(q) ||
+            (ex.coaching_name || "").toLowerCase().includes(q)
+          );
+          if (!filtered.length) {
+            chooserExamList.innerHTML = `<p class="muted" style="text-align:center;padding:24px 0;">Koi active exam nahi mila. Naya exam publish karne ke baad Refresh dabayein.</p>`;
+            return;
+          }
+          chooserExamList.innerHTML = filtered.map((ex) => {
+            const badge = ex.is_live
+              ? `<span style="background:rgba(16,185,129,0.18);color:#34d399;border:1px solid rgba(16,185,129,0.4);padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;">🟢 LIVE NOW</span>`
+              : ex.schedule_state === "NOT_STARTED"
+                ? `<span style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.4);padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;">📅 UPCOMING</span>`
+                : `<span style="background:rgba(148,163,184,0.16);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700;">⏰ ENDED</span>`;
+            const startTxt = ex.starts_at ? new Date(ex.starts_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+            const endTxt = ex.ends_at ? new Date(ex.ends_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+            const windowLine = (startTxt || endTxt) ? `🕒 ${startTxt || "Now"} → ${endTxt || "Open"}` : "";
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px;background:rgba(15,23,42,0.85);border:1px solid ${ex.slug === examId ? "rgba(56,189,248,0.75)" : "rgba(51,65,85,0.6)"};border-radius:12px;flex-wrap:wrap;">
+                <div style="min-width:210px;flex:1;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong style="color:#fff;font-size:0.95rem;">${escapeHtml(ex.title)}</strong>
+                    ${badge}
+                  </div>
+                  <div class="muted" style="font-size:0.78rem;margin-top:4px;">
+                    👥 <strong style="color:#38bdf8;">${Number(ex.live_count || 0)}</strong> active students · ${escapeHtml(ex.exam_mode || "MCQ")}
+                    ${windowLine ? ` · ${escapeHtml(windowLine)}` : ""}
+                  </div>
+                </div>
+                <button type="button" class="btn-glow btn-sm" data-pick-cockpit-exam="${escapeHtml(ex.slug)}" data-pick-cockpit-title="${escapeHtml(ex.title)}" style="padding:8px 14px;font-size:0.8rem;">
+                  📡 Open Cockpit
+                </button>
+              </div>
+            `;
+          }).join("");
 
-        // Backup REST snapshot poll every 6s so trustScore drops even if a WebSocket frame was missed
-        setInterval(async () => {
+          chooserExamList.querySelectorAll("[data-pick-cockpit-exam]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              selectCockpitExam(btn.dataset.pickCockpitExam, btn.dataset.pickCockpitTitle);
+            });
+          });
+        }
+
+        async function loadSelectableExams() {
+          const adminToken = localStorage.getItem("examguard_admin_token") || localStorage.getItem("examguard_token") || "";
+          if (!adminToken) return;
+          try {
+            const res = await fetch(`${resolveApiBase()}/v1/invigilator/exams`, {
+              headers: { Authorization: `Bearer ${adminToken}` }
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            cachedSelectableExams = Array.isArray(data.exams) ? data.exams : [];
+            cachedSelectableExams.forEach((ex) => {
+              if (ex.slug) examTitleBySlug.set(ex.slug, ex.title);
+            });
+            const matched = cachedSelectableExams.find((x) => x.slug === examId || String(x.id) === String(examId));
+            if (matched && cockpitActiveExamLabel) {
+              activeExamTitle = matched.title;
+              cockpitActiveExamLabel.textContent = matched.title;
+            } else if (cockpitActiveExamLabel && examId === "ALL") {
+              cockpitActiveExamLabel.textContent = "All Exams";
+            } else if (cockpitActiveExamLabel) {
+              cockpitActiveExamLabel.textContent = activeExamTitle;
+            }
+            const allBtn = document.getElementById("btnPickAllExamsCombined");
+            if (allBtn && typeof data.total_all_live === "number") {
+              allBtn.textContent = `🌐 View All Exams Combined (${data.total_all_live} Live)`;
+            }
+            renderChooserExamList();
+          } catch (_) {}
+        }
+
+        async function fetchMatrixOnce() {
           try {
             const adminToken = localStorage.getItem("examguard_admin_token") || localStorage.getItem("examguard_token") || "";
             if (!adminToken) return;
@@ -1143,13 +1277,80 @@
               const map = new Map(candidates.map(c => [String(c.sessionId), c]));
               payload.candidates.forEach(c => {
                 const prev = map.get(String(c.sessionId));
-                map.set(String(c.sessionId), prev ? Object.assign(prev, c) : c);
+                map.set(String(c.sessionId), mergeCandidateState(prev, c));
               });
               candidates = Array.from(map.values());
-              scheduleRenderMatrix();
+              renderMatrix();
             }
           } catch (_) {}
-        }, 6000);
+        }
+
+        function startCockpitStream() {
+          cockpitStarted = true;
+          renderMatrix();
+          connectWs();
+          fetchMatrixOnce();
+          if (!matrixPollTimer) {
+            matrixPollTimer = setInterval(fetchMatrixOnce, 6000);
+          }
+        }
+
+        function selectCockpitExam(nextSlug, nextTitle) {
+          examId = nextSlug || "ALL";
+          activeExamTitle = nextSlug === "ALL" ? "All Exams Combined" : (nextTitle || nextSlug);
+          if (cockpitActiveExamLabel) cockpitActiveExamLabel.textContent = activeExamTitle;
+
+          try {
+            const u = new URL(window.location.href);
+            if (examId === "ALL") {
+              u.searchParams.delete("exam_id");
+              u.searchParams.set("exam_id", "ALL");
+            } else {
+              u.searchParams.set("exam_id", examId);
+            }
+            history.replaceState(null, "", u.toString());
+          } catch (_) {}
+
+          // Reset old exam's WebSocket & candidate tiles so 2 exams never stay mixed
+          if (ws) {
+            try {
+              ws.onclose = null;
+              ws.onerror = null;
+              ws.close();
+            } catch (_) {}
+            ws = null;
+          }
+          candidates = [];
+          emergencyAlertCooldowns.clear();
+          const emergencyBanner = document.getElementById("liveEmergencyBanner");
+          if (emergencyBanner) emergencyBanner.style.display = "none";
+
+          if (examChooserModal) examChooserModal.style.display = "none";
+          startCockpitStream();
+        }
+
+        document.getElementById("btnSwitchCockpitExam")?.addEventListener("click", () => {
+          if (closeExamChooserBtn) closeExamChooserBtn.style.display = cockpitStarted ? "inline-block" : "none";
+          if (examChooserModal) examChooserModal.style.display = "flex";
+          loadSelectableExams();
+        });
+        closeExamChooserBtn?.addEventListener("click", () => {
+          if (examChooserModal) examChooserModal.style.display = "none";
+        });
+        document.getElementById("refreshChooserExamsBtn")?.addEventListener("click", loadSelectableExams);
+        chooserExamSearch?.addEventListener("input", renderChooserExamList);
+        document.getElementById("btnPickAllExamsCombined")?.addEventListener("click", () => {
+          selectCockpitExam("ALL", "All Exams Combined");
+        });
+
+        loadSelectableExams();
+        if (explicitExamParam) {
+          startCockpitStream();
+        } else {
+          // Wait for invigilator to choose which exam they want to monitor before starting WS stream
+          if (cockpitActiveExamLabel) cockpitActiveExamLabel.textContent = "Select Exam";
+          if (examChooserModal) examChooserModal.style.display = "flex";
+        }
       })();
     </script>
   </body>

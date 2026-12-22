@@ -216,9 +216,12 @@ async def ingest_violation_log(
         session = result.scalar_one_or_none()
 
     # 2. Fetch Historical Violations for Accurate Server-Side Trust Score Recalculation
-    hist_result = await db.execute(
-        select(ExamLog.event_type).where(ExamLog.student_id == student_id)
-    )
+    hist_stmt = select(ExamLog.event_type)
+    if session is not None:
+        hist_stmt = hist_stmt.where(ExamLog.session_id == session.id)
+    else:
+        hist_stmt = hist_stmt.where(ExamLog.student_id == student_id)
+    hist_result = await db.execute(hist_stmt)
     existing_events = [row[0] for row in hist_result.fetchall()]
 
     violation_counts: dict[str, int] = {}
@@ -315,6 +318,8 @@ async def ingest_violation_log(
         cand_state.trust_score = float(verified_trust_score)
         cand_state.latest_violation = payload.violationType
         cand_state.last_heartbeat = now
+        if is_auto_terminated:
+            cand_state.is_terminated = True
         if payload.snapshot and not cand_state.thumbnail_base64:
             cand_state.thumbnail_base64 = payload.snapshot
         await hub.broadcast_to_invigilators(
@@ -322,11 +327,31 @@ async def ingest_violation_log(
             {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
             institute_id=institute_id,
         )
-        auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
-            exam_id=str(payload.examId or "ALL"),
-            session_id=sid_str,
-            violation_type=payload.violationType,
-        )
+        if is_auto_terminated:
+            await hub.send_to_candidate(
+                str(payload.examId or "ALL"),
+                sid_str,
+                {
+                    "type": "FORCE_TERMINATE",
+                    "sessionId": sid_str,
+                    "reason": termination_reason or "Trust score dropped below threshold.",
+                },
+            )
+            await hub.broadcast_to_invigilators(
+                str(payload.examId or "ALL"),
+                {
+                    "type": "CANDIDATE_TERMINATED",
+                    "sessionId": sid_str,
+                    "reason": termination_reason or "Auto-terminated due to violations.",
+                },
+                institute_id=institute_id,
+            )
+        else:
+            auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
+                exam_id=str(payload.examId or "ALL"),
+                session_id=sid_str,
+                violation_type=payload.violationType,
+            )
     except Exception:
         pass
 

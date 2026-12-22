@@ -446,6 +446,7 @@ class ExamSession(Base):
         index=True,
     )
     ip_address: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    device_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
     location: Mapped[str | None] = mapped_column(String(255), nullable=True)
     network_isp: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="IN_PROGRESS", nullable=False)
@@ -545,6 +546,7 @@ class Question(Base):
     option_c: Mapped[str] = mapped_column(String(255), nullable=False)
     option_d: Mapped[str] = mapped_column(String(255), nullable=False)
     correct_option: Mapped[str] = mapped_column(String(1), nullable=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
 
     responses: Mapped[list["Response"]] = relationship(back_populates="question")
 

@@ -416,8 +416,23 @@ def _ensure_credit_management_columns(sync_conn) -> None:
         {
             "contest_id": "INTEGER REFERENCES coding_contests(id) ON DELETE SET NULL",
             "credit_consumed": bool_false,
+            "device_id": "VARCHAR(120)",
         },
-        indexes=[("ix_exam_sessions_contest_id", "contest_id")],
+        indexes=[
+            ("ix_exam_sessions_contest_id", "contest_id"),
+            ("ix_exam_sessions_device_id", "device_id"),
+        ],
+    )
+
+    _add_columns_if_missing(
+        sync_conn,
+        "questions",
+        {
+            "is_archived": bool_false,
+        },
+        indexes=[
+            ("ix_questions_is_archived", "is_archived"),
+        ],
     )
 
 

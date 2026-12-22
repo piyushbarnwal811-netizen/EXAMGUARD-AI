@@ -173,7 +173,20 @@
               metadata: details || {},
             }),
             keepalive: true,
-          }).catch(() => {});
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data) return;
+              if (typeof data.verifiedTrustScore === "number") {
+                currentTrustScore = Math.max(0, Math.min(100, Math.round(data.verifiedTrustScore)));
+                const gauge = document.getElementById("trustScoreValue");
+                if (gauge) gauge.textContent = `${currentTrustScore}%`;
+              }
+              if (data.isAutoTerminated) {
+                handleForceTerminate(data.terminationReason || "Security threshold exceeded.");
+              }
+            })
+            .catch(() => {});
         }
       } catch (_) {}
 
@@ -193,6 +206,18 @@
       clearTimeout(reconnectTimer);
       refreshIdentity();
       connectWebSocket();
+    },
+    sendHeartbeatNow: function () {
+      sendHeartbeat();
+    },
+    lockFrozenScreen: function (reason) {
+      handleSessionFreeze(true, reason);
+    },
+    unlockFrozenScreen: function () {
+      handleSessionFreeze(false);
+    },
+    lockTerminatedScreen: function (reason) {
+      handleForceTerminate(reason);
     },
     disconnect: function () {
       isSessionTerminated = true;
@@ -303,7 +328,22 @@
     const modalId = "invigilatorFreezeOverlay";
     let modal = document.getElementById(modalId);
 
+    function setExamLockMarker(state, reason) {
+      try {
+        localStorage.setItem(`examguard_lock_${examId}`, JSON.stringify({ state, reason: reason || "" }));
+        document.cookie = `eg_lock_${encodeURIComponent(examId)}=${encodeURIComponent(state)}; path=/; max-age=86400; SameSite=Lax`;
+      } catch (_) {}
+    }
+
+    function clearExamLockMarker() {
+      try {
+        localStorage.removeItem(`examguard_lock_${examId}`);
+        document.cookie = `eg_lock_${encodeURIComponent(examId)}=; path=/; max-age=0; SameSite=Lax`;
+      } catch (_) {}
+    }
+
     if (isFrozen) {
+      setExamLockMarker("FROZEN", reason);
       console.warn("[ExamGuard WS] Session FROZEN by invigilator. Reason:", reason);
 
       if (!modal) {
@@ -366,12 +406,22 @@
         mainContainer.style.filter = "none";
       }
       showProctorToast("✅ Exam Resumed", "Your exam session has been resumed by the invigilator.", "info");
+      clearExamLockMarker();
     }
   }
 
   // Interventions: Force Terminate / Disqualification
   function handleForceTerminate(reason) {
     isSessionTerminated = true;
+    setExamLockMarker("TERMINATED", reason);
+    try {
+      const videos = document.querySelectorAll("video");
+      videos.forEach((v) => {
+        if (v.srcObject && typeof v.srcObject.getTracks === "function") {
+          v.srcObject.getTracks().forEach((track) => track.stop());
+        }
+      });
+    } catch (_) {}
     console.error("[ExamGuard WS] Session FORCE TERMINATED by invigilator. Reason:", reason);
 
     // Stop heartbeat loop
@@ -587,10 +637,11 @@
     });
   }
 
-  // Heartbeat sender (every 4.5 seconds)
+  // Heartbeat sender (WS primary + REST fallback if WS blocked on mobile/college Wi-Fi)
   function sendHeartbeat() {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (isSessionTerminated) return;
+    const studentToken = localStorage.getItem("examguard_token") || localStorage.getItem("token") || "";
+    if (!studentToken) return;
 
     const thumbnail = captureMicroThumbnail();
 
@@ -606,12 +657,73 @@
       timestamp: new Date().toISOString(),
     };
 
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(payload));
+        return;
+      } catch (e) {
+        console.warn("[ExamGuard WS] Failed to dispatch heartbeat:", e);
+      }
+    }
+
+    // Fallback: post to REST /v1/invigilator/heartbeat so thumbnails & scores reach cockpit even without WS
     try {
-      ws.send(JSON.stringify(payload));
-    } catch (e) {
-      console.warn("[ExamGuard WS] Failed to dispatch heartbeat:", e);
+      const fallbackApi = "https://examguard-ai-317p.onrender.com/api";
+      const apiBase = (window.EXAMGUARD_API_BASE || localStorage.getItem("examguard_api_base") || "").trim().replace(/\/$/, "") ||
+        ((window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") ? "/api" : fallbackApi);
+      fetch(`${apiBase}/v1/invigilator/heartbeat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${studentToken}`,
+        },
+        body: JSON.stringify({
+          examId: String(examId || "ALL"),
+          sessionId: String(sessionId || ""),
+          candidateId: String(candidateId || "CANDIDATE"),
+          rollNo: String(rollNo || "N/A"),
+          name: String(candidateName || "Candidate"),
+          trustScore: currentTrustScore,
+          latestViolation: latestViolation,
+          thumbnailBase64: thumbnail,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!d) return;
+          if (typeof d.trustScore === "number") {
+            currentTrustScore = Math.max(0, Math.min(100, Math.round(d.trustScore)));
+            const gauge = document.getElementById("trustScoreValue");
+            if (gauge) gauge.textContent = `${currentTrustScore}%`;
+          }
+          if (d.isTerminated) {
+            handleForceTerminate("Your exam session was terminated.");
+          } else if (d.isFrozen && !isSessionFrozen) {
+            handleSessionFreeze(true, d.freezeReason || "Frozen by invigilator.");
+          } else if (!d.isFrozen && isSessionFrozen) {
+            handleSessionFreeze(false);
+          }
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+
+  // Ensure heartbeat timer runs reliably even before WS finishes connecting
+  function ensureHeartbeatLoop() {
+    if (!heartbeatTimer) {
+      heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
     }
   }
+
+  // Push an immediate thumbnail snapshot the moment camera video starts producing frames
+  function onCameraVideoFrameReady(e) {
+    const t = e && e.target;
+    if (!t || (t.id !== "cameraPreview" && t.tagName !== "VIDEO")) return;
+    if (isSessionTerminated) return;
+    setTimeout(sendHeartbeat, 180);
+  }
+  document.addEventListener("loadeddata", onCameraVideoFrameReady, true);
+  document.addEventListener("playing", onCameraVideoFrameReady, true);
 
   // Connect WebSocket to FastAPI Hub using authenticated student ticket
   async function connectWebSocket() {
@@ -659,6 +771,8 @@
     const wsBase = resolveWsBaseUrl();
     const wsUrl = `${wsBase}/ws/invigilator/${encodeURIComponent(examId)}?role=candidate&session_id=${encodeURIComponent(sessionId)}&candidate_id=${encodeURIComponent(candidateId)}&roll_no=${encodeURIComponent(rollNo)}&name=${encodeURIComponent(candidateName)}${authQuery}`;
 
+    ensureHeartbeatLoop();
+
     try {
       const socket = new WebSocket(wsUrl);
       ws = socket;
@@ -667,12 +781,12 @@
         console.info(`[ExamGuard WS] Candidate connected to invigilator cockpit (Session: ${sessionId})`);
         reconnectAttempts = 0;
 
-        // Send initial heartbeat immediately
+        // Send initial heartbeat immediately + quick early captures until webcam frame arrives
         sendHeartbeat();
+        setTimeout(() => { if (!lastCapturedThumbnail) sendHeartbeat(); }, 1500);
+        setTimeout(() => { if (!lastCapturedThumbnail) sendHeartbeat(); }, 3500);
 
-        // Start periodic micro-stream polling
-        if (heartbeatTimer) clearInterval(heartbeatTimer);
-        heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+        ensureHeartbeatLoop();
       };
 
       socket.onmessage = function (event) {

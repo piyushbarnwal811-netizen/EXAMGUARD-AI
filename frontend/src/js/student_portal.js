@@ -133,16 +133,54 @@
     modal.querySelector("#stuCloseSebModal")?.addEventListener("click", () => modal.classList.remove("open"));
   }
 
+  function formatExamWindowText(ex) {
+    const parts = [];
+    if (ex.starts_at) {
+      parts.push(`Starts: ${new Date(ex.starts_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`);
+    }
+    if (ex.ends_at) {
+      parts.push(`Ends: ${new Date(ex.ends_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function isExamTimeExpired(ex) {
+    if (!ex) return true;
+    if (ex.is_time_over || ex.schedule_state === "ENDED" || String(ex.status || "").toUpperCase() === "ENDED") {
+      return true;
+    }
+    if (ex.ends_at) {
+      const endMs = Date.parse(ex.ends_at);
+      if (Number.isFinite(endMs) && Date.now() > endMs) return true;
+    }
+    return false;
+  }
+
   function renderExamCards(list, emptyMsg, allowStart) {
     if (!list || !list.length) {
       return `<p class="muted">${esc(emptyMsg)}</p>`;
     }
     return list.map((ex) => {
       const pc = ex.proctor_config || {};
+      const expired = isExamTimeExpired(ex);
+      const canStartNow = Boolean(allowStart) && !expired && ex.schedule_state !== "NOT_STARTED";
       const badges = [
         pc.strict_safe_browser ? '<span class="portal-badge warn" style="margin-left:6px;">🔒 ExamGuard Browser Compulsory</span>' : "",
         pc.block_mobile ? '<span class="portal-badge danger" style="margin-left:6px;">🚫📱 Desktop/Laptop Only</span>' : "",
       ].filter(Boolean).join(" ");
+      const windowText = formatExamWindowText(ex);
+      let statusBadgeCls = "warn";
+      let statusBadgeText = ex.status || "SCHEDULED";
+      if (ex.attempted || ex.display_status === "COMPLETED") {
+        statusBadgeCls = "ok";
+        statusBadgeText = "✅ Completed";
+      } else if (expired) {
+        statusBadgeCls = "danger";
+        statusBadgeText = "⏰ Time Over (Closed)";
+      } else if (ex.schedule_state === "NOT_STARTED" || ex.display_status === "UPCOMING") {
+        statusBadgeCls = "warn";
+        statusBadgeText = "📅 Upcoming";
+      }
       return `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; border:1px solid var(--line); border-radius:10px; margin-bottom:10px; flex-wrap:wrap;">
         <div>
@@ -150,11 +188,12 @@
           <div class="muted" style="font-size:0.84rem; margin-top:4px;">
             ${esc(ex.exam_mode)} · ${esc(ex.exam_type || "SCHEDULED")} · ${ex.duration_minutes} mins · Passing: ${ex.passing_marks || 0}
           </div>
+          ${windowText ? `<div class="muted" style="font-size:0.78rem; margin-top:3px;">🕒 ${esc(windowText)}</div>` : ""}
           ${ex.instructions ? `<div class="muted" style="font-size:0.78rem; margin-top:4px;">${esc(ex.instructions)}</div>` : ""}
         </div>
-        ${allowStart
-          ? `<button type="button" class="button btn-sm" data-launch-exam="${ex.id}">▶ Start Exam</button>`
-          : `<span class="portal-badge">${esc(ex.status)}</span>`
+        ${canStartNow
+          ? `<button type="button" class="button btn-sm" data-launch-exam="${ex.id}" data-exam-ends-at="${esc(ex.ends_at || "")}">▶ Start Exam</button>`
+          : `<span class="portal-badge ${statusBadgeCls}">${esc(statusBadgeText)}</span>`
         }
       </div>
     `;
@@ -168,6 +207,11 @@
     container.querySelectorAll("[data-launch-exam]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const examObj = allExams.find((x) => String(x.id) === String(btn.dataset.launchExam)) || {};
+        if (isExamTimeExpired(examObj)) {
+          P.showToast("⏰ Exam ka time over ho chuka hai. Ab yeh start nahi hoga.", "warning");
+          loadSummary().catch(() => {});
+          return;
+        }
         const pc = examObj.proctor_config || {};
         if (pc.block_mobile && isMobileBrowser()) {
           P.showToast("Desktop / Laptop Only: Mobile aur tablet par yeh exam open nahi ho sakta.", "warning");
@@ -192,6 +236,9 @@
           window.location.href = data.launch_url;
         } catch (err) {
           P.showToast(err.message, "warning");
+          if (String(err.message || "").includes("EXAM_ENDED")) {
+            loadSummary().catch(() => {});
+          }
         }
       });
     });
@@ -200,16 +247,17 @@
   function renderExamTab() {
     if (!portalSummary) return;
     const holder = document.getElementById("studentExamTabList");
+    const pastList = portalSummary.exams_past || portalSummary.exams_completed || [];
     if (activeExamTab === "available") {
       holder.innerHTML = renderExamCards(portalSummary.exams_available, "No live exams available right now.", true);
       wireStartButtons(holder);
     } else if (activeExamTab === "upcoming") {
       holder.innerHTML = renderExamCards(portalSummary.exams_upcoming, "No upcoming scheduled exams.", false);
     } else if (activeExamTab === "ongoing") {
-      holder.innerHTML = renderExamCards(portalSummary.exams_ongoing, "No in-progress exam sessions.", true);
+      holder.innerHTML = renderExamCards((portalSummary.exams_ongoing || []).filter((x) => !isExamTimeExpired(x)), "No in-progress exam sessions.", true);
       wireStartButtons(holder);
     } else {
-      holder.innerHTML = renderExamCards(portalSummary.exams_completed, "No completed exams recorded yet.", false);
+      holder.innerHTML = renderExamCards(pastList, "No past or completed exams recorded yet.", false);
     }
   }
 
@@ -235,6 +283,11 @@
     const ovUp = document.getElementById("studentOverviewUpcoming");
     if (ovUp) {
       ovUp.innerHTML = renderExamCards(portalSummary.exams_upcoming, "No upcoming scheduled exams.", false);
+    }
+
+    const ovPast = document.getElementById("studentOverviewPast");
+    if (ovPast) {
+      ovPast.innerHTML = renderExamCards(portalSummary.exams_past || portalSummary.exams_completed || [], "No past or time-over exams yet.", false);
     }
 
     renderOverviewResults(portalSummary.completed_sessions || []);
@@ -332,5 +385,23 @@
     });
 
     loadSummary();
+
+    let scheduleRefreshInFlight = false;
+    window.setInterval(() => {
+      if (!portalSummary || scheduleRefreshInFlight) return;
+      const nowMs = Date.now();
+      const shouldTransition =
+        (portalSummary.exams_available || []).some((ex) => ex.ends_at && nowMs > Date.parse(ex.ends_at)) ||
+        (portalSummary.exams_ongoing || []).some((ex) => ex.ends_at && nowMs > Date.parse(ex.ends_at)) ||
+        (portalSummary.exams_upcoming || []).some((ex) => ex.starts_at && nowMs >= Date.parse(ex.starts_at));
+      if (shouldTransition) {
+        scheduleRefreshInFlight = true;
+        loadSummary()
+          .catch(() => {})
+          .finally(() => {
+            setTimeout(() => { scheduleRefreshInFlight = false; }, 3000);
+          });
+      }
+    }, 2000);
   });
 })();
