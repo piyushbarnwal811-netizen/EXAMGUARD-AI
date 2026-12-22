@@ -34,6 +34,17 @@
       ? `<div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:${level === "LOW" ? "rgba(245,158,11,0.14)" : "rgba(239,68,68,0.16)"}; border:1px solid ${barColor}; color:${level === "LOW" ? "#fde68a" : "#fecaca"}; font-size:0.84rem; font-weight:600;">⚠️ ${esc(u.warning_message)}</div>`
       : "";
 
+    const sharedEmailRow = u.shared_student_email
+      ? `<div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:rgba(56,189,248,0.10); border:1px solid rgba(56,189,248,0.35); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+          <div style="font-size:0.84rem; color:#e2e8f0;">
+            🎓 <strong>Shared Student Login Email:</strong>
+            <code id="instSharedStudentEmailText" style="color:#38bdf8; font-weight:700; margin-left:4px;">${esc(u.shared_student_email)}</code>
+            <span class="muted" style="margin-left:6px; font-size:0.78rem;">(Sabhi students isi email + apna Roll No + apna khud ka password banakar login kar sakte hain)</span>
+          </div>
+          <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.76rem;" onclick="navigator.clipboard && navigator.clipboard.writeText('${esc(u.shared_student_email)}').then(() => { this.textContent = '✅ Copied!'; setTimeout(() => { this.textContent = '📋 Copy Email'; }, 1800); })">📋 Copy Email</button>
+        </div>`
+      : "";
+
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div>
@@ -53,6 +64,7 @@
         <div style="width:${pct}%; height:100%; background:${barColor}; transition:width 0.3s ease;"></div>
       </div>
       ${warnBanner}
+      ${sharedEmailRow}
     `;
   }
 

@@ -226,11 +226,14 @@ test("strict safe browser and mobile block options are wired across builders and
   assert.match(mcqHtml, /showStrictSebBlockingOverlay/);
   assert.match(mcqHtml, /strict_mode/);
   assert.match(mcqHtml, /safeexambrowser\.org\/download_en\.html/);
+  assert.match(mcqHtml, /cameraRetryBadge/);
   assert.match(examHtml, /strictSebRequired/);
   assert.match(examHtml, /gateLaunchOfficialSeb/);
   const studentExamHtml = read("src/pages/student-exam.html");
   assert.match(studentExamHtml, /strictModeRequired/);
   assert.match(studentExamHtml, /launchOfficialSEB/);
+  assert.match(studentExamHtml, /data-question-list/);
+  assert.match(studentPortal, /ExamConfig|safeexambrowser\.org/);
 });
 
 test("platform rating prompt for owners/teachers and public ratings view are wired", () => {
@@ -318,3 +321,23 @@ test("anti-screenshot guard, AI proctor CPU fallback, blob download delay, and i
   const styleCss = read("src/css/style.css");
   assert.match(styleCss, /\.mobile-lock-fullscreen-guard\[hidden\]/);
 });
+
+test("shared coaching student email login, self-set password, and unified student dashboard are wired", () => {
+  const loginHtml = read("src/pages/login.html");
+  const mainJs = read("src/js/main.js");
+  const studentDash = read("src/pages/student-dashboard.html");
+  const studentPortal = read("src/js/student_portal.js");
+  const adminExtJs = read("src/js/admin_institute_ext.js");
+
+  assert.match(loginHtml, /student-pw-login-form/);
+  assert.match(loginHtml, /student-pw-register-form/);
+  assert.match(loginHtml, /stuLoginCoachingPicker/);
+  assert.match(mainJs, /\/auth\/coaching-student-emails/);
+  assert.match(mainJs, /\/auth\/student-password-login/);
+  assert.match(mainJs, /\/auth\/student-register-password/);
+  assert.match(studentDash, /stuResultDetailModal/);
+  assert.match(studentDash, /studentOverviewResults/);
+  assert.match(studentPortal, /openResultDetailModal/);
+  assert.match(adminExtJs, /shared_student_email/);
+});
+

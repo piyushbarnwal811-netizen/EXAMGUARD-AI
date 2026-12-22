@@ -1,3 +1,4 @@
+import asyncio
 import io
 from datetime import datetime, timedelta, timezone
 
@@ -796,6 +797,180 @@ def test_scheduled_exam_window_enforcement(client):
     names = [row["name"] for row in subs]
     assert "Anurag Tiwari" in names
     assert "Ravi Kumar" in names
+
+
+def test_shared_coaching_student_email_password_login_and_unified_portal(client):
+    sa_hdr = _super_admin_headers(client)
+    inst_res = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Target Topper Portal Test", "username": "targetportal", "password": "Password123"},
+    )
+    assert inst_res.status_code == 201, inst_res.text
+    inst_id = inst_res.json()["id"]
+    client.patch(
+        f"/api/super-admin/institutes/{inst_id}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 50},
+    )
+    adm_tok = client.post(
+        "/api/auth/admin-login",
+        json={"username": "targetportal", "password": "Password123"},
+    ).json()["access_token"]
+    adm_hdr = {"Authorization": f"Bearer {adm_tok}"}
+
+    # 1. Coaching admin usage exposes shared_student_email and public listing includes it
+    usage_res = client.get("/api/admin/usage", headers=adm_hdr)
+    assert usage_res.status_code == 200, usage_res.text
+    shared_email = usage_res.json()["shared_student_email"]
+    assert shared_email.endswith("@student.examguard.in")
+    initial_used = usage_res.json()["tests_used"]
+
+    public_list = client.get("/api/auth/coaching-student-emails").json()
+    assert any(item["shared_student_email"] == shared_email for item in public_list)
+
+    # 2. Publish a past/open exam, onboard student via open link, answer a question (even without calling /end-exam)
+    now = datetime.now(timezone.utc)
+    past_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Target Topper Portal Test",
+            "exam_title": "Past Link History Exam",
+            "duration_minutes": 45,
+            "starts_at": (now - timedelta(hours=3)).isoformat(),
+            "ends_at": (now - timedelta(minutes=5)).isoformat(),
+        },
+    ).json()
+    live_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Target Topper Portal Test",
+            "exam_title": "Live Scheduled Exam Now",
+            "duration_minutes": 60,
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(minutes=55)).isoformat(),
+        },
+    ).json()
+    up_pub = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_hdr,
+        json={
+            "coaching_name": "Target Topper Portal Test",
+            "exam_title": "Upcoming Tomorrow Exam",
+            "duration_minutes": 60,
+            "starts_at": (now + timedelta(hours=2)).isoformat(),
+            "ends_at": (now + timedelta(hours=3)).isoformat(),
+        },
+    ).json()
+
+    async def seed_past_attempt():
+        async with AsyncSessionLocal() as db:
+            q1 = Question(
+                institute_id=inst_id,
+                exam_id=past_pub["exam_id"],
+                question_text="2 + 2 = ?",
+                option_a="4",
+                option_b="5",
+                option_c="6",
+                option_d="3",
+                correct_option="A",
+            )
+            db.add(q1)
+            await db.flush()
+            stu = Student(
+                institute_id=inst_id,
+                roll_no="TT-77",
+                name="Anurag Portal",
+                email="anurag.link@example.com",
+            )
+            db.add(stu)
+            await db.flush()
+            sess = ExamSession(
+                institute_id=inst_id,
+                exam_id=past_pub["exam_id"],
+                student_id=stu.id,
+                ip_address="127.0.0.1",
+                location="Portal Test",
+                start_time=now - timedelta(hours=2),
+                end_time=None,
+                status="IN_PROGRESS",
+                trust_score=98.0,
+            )
+            db.add(sess)
+            await db.flush()
+            db.add(
+                Response(
+                    student_id=stu.id,
+                    session_id=sess.id,
+                    question_id=q1.id,
+                    selected_option="A",
+                )
+            )
+            await db.commit()
+
+    asyncio.run(seed_past_attempt())
+
+    # 3. Linking existing unpassworded student works and blocks another student trying to hijack same roll number
+    hijack = client.post(
+        "/api/auth/student-register-password",
+        json={
+            "coaching_email": shared_email,
+            "name": "Different Person",
+            "roll_no": "TT-77",
+            "password": "OtherPassword123",
+        },
+    )
+    assert hijack.status_code == 409
+
+    reg = client.post(
+        "/api/auth/student-register-password",
+        json={
+            "coaching_email": shared_email,
+            "name": "Anurag Portal",
+            "roll_no": "TT-77",
+            "password": "MySecretPassword123",
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    assert reg.json()["redirect_url"] == "student-dashboard.html"
+
+    # Login with shared coaching email + roll_no + personal password (must NOT consume credits)
+    login = client.post(
+        "/api/auth/student-password-login",
+        json={
+            "email": shared_email,
+            "roll_no": "TT-77",
+            "password": "MySecretPassword123",
+        },
+    )
+    assert login.status_code == 200, login.text
+    stu_tok = login.json()["access_token"]
+    stu_hdr = {"Authorization": f"Bearer {stu_tok}"}
+
+    usage_after = client.get("/api/admin/usage", headers=adm_hdr).json()
+    assert usage_after["tests_used"] == initial_used
+
+    # 4. Portal summary shows open SCHEDULED exam in exams_available, future in exams_upcoming, and historical score in completed_sessions
+    summary = client.get("/api/exam/student/portal-summary", headers=stu_hdr).json()
+    assert summary["shared_student_email"] == shared_email
+    avail_ids = {ex["id"] for ex in summary["exams_available"]}
+    up_ids = {ex["id"] for ex in summary["exams_upcoming"]}
+    assert live_pub["exam_id"] in avail_ids
+    assert up_pub["exam_id"] in up_ids
+    assert len(summary["completed_sessions"]) == 1
+    assert summary["completed_sessions"][0]["correct_count"] == 1
+    assert summary["completed_sessions"][0]["percentage"] == 100.0
+    assert len(summary["completed_sessions"][0]["question_breakdown"]) == 1
+
+    # 5. Student results endpoint also includes the linked historical session
+    results = client.get("/api/exam/student/results", headers=stu_hdr).json()
+    assert len(results) == 1
+    assert results[0]["exam_title"] == "Past Link History Exam"
+    assert results[0]["correct_count"] == 1
+    assert results[0]["percentage"] == 100.0
+
 
 
 

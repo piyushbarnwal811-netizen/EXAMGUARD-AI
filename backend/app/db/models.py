@@ -372,6 +372,8 @@ class Student(Base):
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
     # Stored as a bcrypt hash. The plaintext PIN is returned only when generated.
     secret_pin: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Self-set password hash for coaching email+password student portal login.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_pin_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     invite_token_hash: Mapped[str | None] = mapped_column(
         String(255),

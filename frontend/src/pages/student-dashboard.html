@@ -72,6 +72,19 @@
               <h3 style="margin-top:0;">Live &amp; Assigned Exams</h3>
               <div id="studentOverviewExams" class="muted">Loading exams...</div>
             </div>
+
+            <div class="card" style="margin-top:16px;">
+              <h3 style="margin-top:0;">📅 Upcoming Scheduled Exams</h3>
+              <div id="studentOverviewUpcoming" class="muted">Loading upcoming exams...</div>
+            </div>
+
+            <div class="card" style="margin-top:16px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <h3 style="margin:0;">📊 Mere Exams &amp; Marks (Recent Results)</h3>
+                <button type="button" class="button-secondary btn-sm" id="stuGoAllResultsBtn">View Full History →</button>
+              </div>
+              <div id="studentOverviewResults" class="muted">Loading your results...</div>
+            </div>
           </section>
 
           <!-- MY EXAMINATIONS (4 TABS) -->
@@ -91,7 +104,7 @@
               <h3 style="margin-top:0;">Published Results &amp; Submission History</h3>
               <div class="portal-table-wrap">
                 <table class="portal-table">
-                  <thead><tr><th>Examination</th><th>Status</th><th>Score</th><th>Percentage</th><th>Trust</th><th>Submitted</th></tr></thead>
+                  <thead><tr><th>Examination</th><th>Status</th><th>Score</th><th>Percentage</th><th>Trust</th><th>Submitted</th><th>Details</th></tr></thead>
                   <tbody id="studentResultsTableBody"></tbody>
                 </table>
               </div>
@@ -131,6 +144,16 @@
             </div>
           </section>
         </main>
+      </div>
+    </div>
+
+    <div class="portal-modal-backdrop" id="stuResultDetailModal">
+      <div class="portal-modal" style="max-width:720px; max-height:85vh; overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <h3 id="stuResultModalTitle" style="margin:0;">Exam Result Breakdown</h3>
+          <button type="button" class="button-secondary btn-sm" id="stuResultModalClose">✕ Close</button>
+        </div>
+        <div id="stuResultModalBody"></div>
       </div>
     </div>
 

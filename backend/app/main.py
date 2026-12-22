@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import html
 import logging
 import re
 import uuid
@@ -59,7 +60,15 @@ app.add_middleware(
     allow_origins=["*"] if allow_wildcard else [o for o in cors_origins if o != "*"],
     allow_credentials=not allow_wildcard,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Requested-With",
+        "X-Safe-Exam-Browser-ConfigKeyHash",
+        "X-Safe-Exam-Browser-RequestHash",
+        "X-SafeExamBrowser",
+        "X-ExamGuard-Browser",
+    ],
     expose_headers=["Content-Disposition"],
 )
 
@@ -160,17 +169,42 @@ async def download_safe_browser():
 
 # SEB config download endpoint
 @app.get("/api/download/seb-config")
-async def download_seb_config(token: str | None = None):
+async def download_seb_config(token: str | None = None, url: str | None = None):
     base = getattr(settings, "FRONTEND_URL", "https://examguard-ai.vercel.app").rstrip("/")
     start_url = f"{base}/exam?token={token}" if token else f"{base}/exam"
+    if url:
+        cleaned = url.strip()
+        if cleaned.startswith("https://") or cleaned.startswith("http://localhost") or cleaned.startswith("http://127.0.0.1"):
+            start_url = cleaned
 
-    template_path = _resolve_asset("ExamConfig.seb")
-    if template_path:
-        content = template_path.read_text(encoding="utf-8")
-        content = re.sub(r'<key name="startURL">.*?</key>', f'<key name="startURL">{start_url}</key>', content, flags=re.DOTALL)
-        content = re.sub(r'https://examguard-ai-317p\.onrender\.com', start_url, content)
-    else:
-        content = f'<seb><config><key name="startURL">{start_url}</key></config></seb>'
+    safe_url = html.escape(start_url, quote=True)
+    content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>startURL</key>
+  <string>{safe_url}</string>
+  <key>sendBrowserExamKey</key>
+  <true/>
+  <key>allowQuit</key>
+  <true/>
+  <key>ignoreExitKeys</key>
+  <true/>
+  <key>browserMediaCaptureCamera</key>
+  <true/>
+  <key>browserMediaCaptureMicrophone</key>
+  <true/>
+  <key>allowSpellCheck</key>
+  <false/>
+  <key>enableBrowserWindowWebView</key>
+  <true/>
+  <key>showTaskBar</key>
+  <true/>
+  <key>showReloadButton</key>
+  <true/>
+</dict>
+</plist>
+"""
 
     return Response(
         content=content,

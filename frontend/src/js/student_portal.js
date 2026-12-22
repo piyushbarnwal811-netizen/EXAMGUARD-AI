@@ -2,8 +2,82 @@
   "use strict";
   const P = window.ExamGuardPortal;
   const esc = P.escapeHtml;
-  let portalSummary = null;
+    let portalSummary = null;
   let activeExamTab = "available";
+  let cachedResults = [];
+
+  function openResultDetailModal(r) {
+    const modal = document.getElementById("stuResultDetailModal");
+    const titleEl = document.getElementById("stuResultModalTitle");
+    const bodyEl = document.getElementById("stuResultModalBody");
+    if (!modal || !bodyEl || !r) return;
+    if (titleEl) titleEl.textContent = `📊 ${r.exam_title || "Exam Result"}`;
+    const breakdown = Array.isArray(r.question_breakdown) ? r.question_breakdown : [];
+    const headerHtml = `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; margin-bottom:14px;">
+        <div class="stat-card" style="padding:10px;"><div class="stat-title">Score</div><div class="stat-value" style="font-size:1.3rem;">${r.score ?? 0} / ${r.max_marks ?? 0}</div></div>
+        <div class="stat-card" style="padding:10px;"><div class="stat-title">Percentage</div><div class="stat-value" style="font-size:1.3rem;">${r.percentage ?? r.score_percentage ?? 0}%</div></div>
+        <div class="stat-card" style="padding:10px;"><div class="stat-title">Sahi / Galat</div><div class="stat-value" style="font-size:1.1rem;">✅ ${Number(r.correct_count ?? 0)} · ❌ ${Number(r.wrong_count ?? 0)}</div></div>
+        <div class="stat-card" style="padding:10px;"><div class="stat-title">Skipped</div><div class="stat-value" style="font-size:1.3rem;">${Number(r.unanswered_count ?? 0)}</div></div>
+      </div>
+    `;
+    const rowsHtml = breakdown.length
+      ? breakdown.map((q) => `
+          <div style="padding:10px 12px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+              <strong>Q${q.q_no || ""}. ${esc(q.question_text || "")}</strong>
+              <span class="portal-badge ${q.is_correct ? "ok" : q.selected_option ? "danger" : "warn"}">
+                ${q.is_correct ? "✅ Sahi" : q.selected_option ? "❌ Galat" : "⏭️ Skipped"}
+              </span>
+            </div>
+            <div class="muted" style="font-size:0.82rem; margin-top:4px;">
+              Your Answer: <strong>${esc(q.selected_option || "—")}</strong> · Correct Answer: <strong style="color:#10b981;">${esc(q.correct_option || "—")}</strong>
+            </div>
+          </div>
+        `).join("")
+      : '<p class="muted">Question-by-question answer sheet is not available for this exam yet.</p>';
+    bodyEl.innerHTML = headerHtml + rowsHtml;
+    modal.classList.add("open");
+  }
+
+  function renderOverviewResults(sessions) {
+    const box = document.getElementById("studentOverviewResults");
+    if (!box) return;
+    if (!sessions || !sessions.length) {
+      box.innerHTML = '<p class="muted">Aapne abhi tak koi exam submit nahi kiya hai. Upar se apna live exam start karein!</p>';
+      return;
+    }
+    box.innerHTML = sessions.map((s, idx) => {
+      const pct = s.percentage ?? s.score_percentage;
+      const pctText = typeof pct === "number" ? `${pct}%` : "—";
+      const scoreText = (s.score != null && s.max_marks != null)
+        ? `${s.score} / ${s.max_marks}`
+        : `${Number(s.correct_count ?? 0)} / ${Number(s.total_questions ?? 0)}`;
+      const published = s.results_published !== false;
+      const badgeCls = !published ? "warn" : s.passed === false ? "danger" : "ok";
+      const badgeText = !published ? "PENDING" : s.status || (s.passed === false ? "NEEDS WORK" : "GRADED");
+      return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; border:1px solid var(--line); border-radius:10px; margin-bottom:10px; flex-wrap:wrap;">
+          <div>
+            <strong>${esc(s.exam_title || `Exam #${s.exam_id || s.session_id}`)}</strong>
+            <span class="portal-badge ${badgeCls}" style="margin-left:8px;">${esc(badgeText)}</span>
+            <div class="muted" style="font-size:0.84rem; margin-top:4px;">
+              ${published
+                ? `Score: <strong>${esc(scoreText)}</strong> (${esc(pctText)}) · ✅ ${Number(s.correct_count ?? 0)} Sahi · ❌ ${Number(s.wrong_count ?? 0)} Galat`
+                : "Submitted — waiting for result publication"}
+            </div>
+          </div>
+          ${published ? `<button type="button" class="button-secondary btn-sm" data-ov-view-result="${idx}">📋 View Answers</button>` : ""}
+        </div>
+      `;
+    }).join("");
+    box.querySelectorAll("[data-ov-view-result]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = sessions[Number(btn.dataset.ovViewResult)];
+        if (item) openResultDetailModal(item);
+      });
+    });
+  }
 
   function isMobileBrowser() {
     const ua = navigator.userAgent || "";
@@ -11,7 +85,13 @@
   }
 
   function isSafeExamBrowser() {
-    return (navigator.userAgent || "").includes("ExamGuardBrowser/1.0");
+    const ua = navigator.userAgent || "";
+    return (
+      ua.includes("ExamGuardBrowser/1.0")
+      || /\bSEB\b|SafeExamBrowser/i.test(ua)
+      || Boolean(window.SafeExamBrowser)
+      || Boolean(window.seb)
+    );
   }
 
   function showStrictSebModal(exam) {
@@ -24,19 +104,22 @@
     }
     const examGuardExeUrl = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
     const examGuardLaunchUrl = `examguard://open?url=${encodeURIComponent(window.location.href)}`;
+    const officialSebLaunchUrl = `${location.protocol === "https:" ? "sebs://" : "seb://"}${location.host}${location.pathname}${location.search}`;
     modal.innerHTML = `
       <div class="portal-modal">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <span class="portal-badge warn">🔒 STRICT MODE: EXAMGUARD BROWSER REQUIRED</span>
+          <span class="portal-badge warn">🔒 STRICT MODE: SECURE BROWSER REQUIRED</span>
           <button type="button" class="button-secondary btn-sm" id="stuCloseSebModal">Close</button>
         </div>
         <h3 style="margin:6px 0;">${esc(exam.title)}</h3>
         <p class="muted" style="font-size:0.86rem; line-height:1.5;">
-          This exam has <strong>Compulsory ExamGuard Browser Mode</strong> enabled. Standard browsers are not permitted. Launch via ExamGuard Browser below:
+          This exam has <strong>Compulsory Secure Browser Mode</strong> enabled. Standard browsers are not permitted. Launch via ExamGuard Browser or Official Signed SEB below:
         </p>
         <div style="display:grid; gap:10px; margin-top:14px;">
           <a href="${esc(examGuardLaunchUrl)}" class="btn-glow" style="text-align:center; padding:12px; text-decoration:none;">🚀 Launch in ExamGuard Browser</a>
           <a href="${esc(examGuardExeUrl)}" target="_blank" rel="noopener" class="button button-secondary btn-sm" style="text-align:center; padding:10px;">⬇️ Download ExamGuard Browser (.exe)</a>
+          <a href="${esc(officialSebLaunchUrl)}" class="btn-glow" style="text-align:center; padding:11px; text-decoration:none; background:linear-gradient(135deg,#0ea5e9,#10b981);">🛡️ Launch in Official Safe Exam Browser (SEB)</a>
+          <a href="https://safeexambrowser.org/download_en.html" target="_blank" rel="noopener" class="button button-secondary btn-sm" style="text-align:center; padding:10px;">⬇️ Download Official Signed SEB (Windows 11 Safe)</a>
         </div>
       </div>
     `;
@@ -93,7 +176,9 @@
           localStorage.setItem("examguard_token", data.access_token);
           localStorage.setItem("examguard_session_id", String(data.session_id));
           localStorage.setItem("examguard_proctor_config", JSON.stringify(data.proctor_config || {}));
-          localStorage.setItem("examguard_exam_id", data.slug || String(data.exam_id || "exam_default"));
+          const resolvedSlug = data.slug || String(data.exam_id || "exam_default");
+          localStorage.setItem("examguard_exam_id", resolvedSlug);
+          localStorage.setItem("examguard_token_exam_id", resolvedSlug);
           if (portalSummary?.student) {
             if (portalSummary.student.roll_no) localStorage.setItem("examguard_roll_no", portalSummary.student.roll_no);
             if (portalSummary.student.name) localStorage.setItem("examguard_student_name", portalSummary.student.name);
@@ -141,10 +226,19 @@
     ov.innerHTML = renderExamCards(portalSummary.exams_available, "No live exams published right now. Check Upcoming tab for scheduled exams.", true);
     wireStartButtons(ov);
 
+    const ovUp = document.getElementById("studentOverviewUpcoming");
+    if (ovUp) {
+      ovUp.innerHTML = renderExamCards(portalSummary.exams_upcoming, "No upcoming scheduled exams.", false);
+    }
+
+    renderOverviewResults(portalSummary.completed_sessions || []);
+
+    const sharedEmail = portalSummary.shared_student_email || stu.shared_student_email || "";
     document.getElementById("stuProfileCard").innerHTML = `
       <div><strong>Name:</strong> ${esc(stu.name)}</div>
       <div style="margin-top:6px;"><strong>Roll Number:</strong> <code>${esc(stu.roll_no)}</code></div>
-      <div style="margin-top:6px;"><strong>Email:</strong> ${esc(stu.email)}</div>
+      <div style="margin-top:6px;"><strong>Coaching Shared Login Email:</strong> <code>${esc(sharedEmail || stu.email || "—")}</code></div>
+      <div style="margin-top:6px;"><strong>Personal Email:</strong> ${esc(stu.email || "—")}</div>
       <div style="margin-top:6px;"><strong>Phone:</strong> ${esc(stu.phone || "—")}</div>
       <div style="margin-top:6px;"><strong>Institute:</strong> ${esc(portalSummary.institute_name || "—")}</div>
     `;
@@ -153,7 +247,9 @@
 
   async function loadResults() {
     const list = await P.apiFetch("/exam/student/results");
-    document.getElementById("studentResultsTableBody").innerHTML = list.map((r) => `
+    cachedResults = Array.isArray(list) ? list : [];
+    const tbody = document.getElementById("studentResultsTableBody");
+    tbody.innerHTML = cachedResults.map((r, idx) => `
       <tr>
         <td><strong>${esc(r.exam_title)}</strong></td>
         <td><span class="portal-badge ${r.results_published ? "ok" : "warn"}">${esc(r.status)}</span></td>
@@ -161,8 +257,15 @@
         <td>${r.results_published ? `${r.percentage}%` : "—"}</td>
         <td>${r.results_published ? `${r.trust_score}%` : "—"}</td>
         <td><small>${esc((r.submitted_at || "").slice(0, 19).replace("T", " "))}</small></td>
+        <td>${r.results_published ? `<button type="button" class="button-secondary btn-sm" data-stu-view-result="${idx}">📋 View Answers</button>` : "—"}</td>
       </tr>
-    `).join("") || '<tr><td colspan="6" class="muted">No exam submissions yet.</td></tr>';
+    `).join("") || '<tr><td colspan="7" class="muted">No exam submissions yet.</td></tr>';
+    tbody.querySelectorAll("[data-stu-view-result]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = cachedResults[Number(btn.dataset.stuViewResult)];
+        if (item) openResultDetailModal(item);
+      });
+    });
   }
 
   async function loadPerformance() {
@@ -191,6 +294,13 @@
       if (sec === "overview" || sec === "exams" || sec === "profile") loadSummary();
       if (sec === "results") loadResults();
       if (sec === "performance") loadPerformance();
+    });
+
+    document.getElementById("stuResultModalClose")?.addEventListener("click", () => {
+      document.getElementById("stuResultDetailModal")?.classList.remove("open");
+    });
+    document.getElementById("stuGoAllResultsBtn")?.addEventListener("click", () => {
+      document.querySelector('[data-section="results"]')?.click();
     });
 
     document.querySelectorAll("[data-stu-exam-tab]").forEach((btn) => {

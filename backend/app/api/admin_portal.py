@@ -320,7 +320,17 @@ async def get_institute_dashboard(
         },
         "top_performers": top_performers,
         "attention_needed": attention_needed,
-        "credit_usage": serialize_institute_credit_usage(inst) if inst else None,
+        "credit_usage": (
+            {
+                **serialize_institute_credit_usage(inst),
+                "shared_student_email": (
+                    __import__("app.api.auth", fromlist=["institute_shared_student_email"])
+                    .institute_shared_student_email(inst)
+                ),
+            }
+            if inst
+            else None
+        ),
     }
 
 
@@ -329,11 +339,15 @@ async def get_own_institute_credit_usage(
     db: AsyncSession = Depends(get_db),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
+    from app.api.auth import institute_shared_student_email
+
     inst_id = await _resolve_institute_id(db, admin)
     inst = await db.get(Institute, inst_id)
     if not inst:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Institute not found.")
-    return serialize_institute_credit_usage(inst)
+    data = serialize_institute_credit_usage(inst)
+    data["shared_student_email"] = institute_shared_student_email(inst)
+    return data
 
 
 @router.post("/students", status_code=status.HTTP_201_CREATED)

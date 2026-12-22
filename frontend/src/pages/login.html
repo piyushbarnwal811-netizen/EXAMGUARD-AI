@@ -53,6 +53,35 @@
     .form-wrapper.active {
       display: block;
     }
+
+    .stu-mode-bar {
+      display: flex;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.72);
+      padding: 4px;
+      border-radius: 9px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      margin: 12px 0 18px;
+    }
+
+    .stu-mode-btn {
+      flex: 1;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .stu-mode-btn.active {
+      background: rgba(0, 242, 254, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(0, 242, 254, 0.35);
+    }
   </style>
 </head>
 
@@ -79,31 +108,107 @@
         <button type="button" class="tab-btn" data-tab="register">🏫 Register Institute</button>
       </div>
 
-      <!-- Student Form -->
-      <form id="student-form" class="form-wrapper active">
-        <h1>Student Access</h1>
-        <p class="muted" style="margin-bottom: 20px;">
-          Enter your Roll Number and 6-digit PIN. If you received an invitation email, clicking your direct email link
-          starts the exam automatically without manual login.
+      <!-- Student Portal (Email + Self Password, Create Password, or 6-Digit PIN) -->
+      <div id="student-portal-panel" class="form-wrapper active" data-tab-panel="student">
+        <h1>Student Portal</h1>
+        <p class="muted" style="margin-bottom: 10px;">
+          Apni coaching ke <strong>special student email</strong>, <strong>Roll Number</strong> aur <strong>khud ke password</strong> se login karein — sabhi available exams aur purane results turant dikh jayenge.
         </p>
 
-        <label>
-          Roll Number / Registration ID
-          <input name="roll_no" type="text" placeholder="e.g. ROLL001 or STUDENT-101" required
-            autocomplete="username" />
-        </label>
-        <label>
-          6-Digit Student PIN
-          <input name="pin" type="password" minlength="6" maxlength="6" placeholder="••••••" required
-            autocomplete="current-password" />
-        </label>
-        <button type="submit" class="btn-glow" style="margin-top: 10px;">
-          🔓 Start Verified Exam
-        </button>
-      </form>
+        <div class="stu-mode-bar" role="tablist" aria-label="Student login methods">
+          <button type="button" class="stu-mode-btn active" data-stu-mode="pw-login">🔑 Email Login</button>
+          <button type="button" class="stu-mode-btn" data-stu-mode="pw-register">📝 Create Password</button>
+          <button type="button" class="stu-mode-btn" data-stu-mode="pin">🔢 6-Digit PIN</button>
+        </div>
+
+        <!-- Mode 1: Shared Coaching Student Email + Self Password -->
+        <form id="student-pw-login-form" data-stu-panel="pw-login">
+          <label>
+            Select Coaching / Institute (Optional Auto-Fill)
+            <select id="stuLoginCoachingPicker">
+              <option value="">-- Coaching chunein ya niche email type karein --</option>
+            </select>
+          </label>
+          <label>
+            Coaching Shared Student Email
+            <input name="email" type="email" placeholder="e.g. targettopper@student.examguard.in" required
+              autocomplete="email" />
+          </label>
+          <label>
+            Roll Number
+            <input name="roll_no" type="text" placeholder="e.g. 77 or ROLL001" required
+              autocomplete="username" />
+          </label>
+          <label>
+            Your Personal Password
+            <input name="password" type="password" placeholder="Apna password daalein" required
+              autocomplete="current-password" />
+          </label>
+          <button type="submit" class="btn-glow" style="width: 100%; margin-top: 10px;">
+            🎓 Sign In to My Exams &amp; Results
+          </button>
+        </form>
+
+        <!-- Mode 2: First-Time Create Own Password -->
+        <form id="student-pw-register-form" data-stu-panel="pw-register" style="display: none;">
+          <label>
+            Select Coaching / Institute
+            <select id="stuRegCoachingPicker">
+              <option value="">-- Apni coaching select karein --</option>
+            </select>
+          </label>
+          <label>
+            Coaching Shared Student Email
+            <input name="coaching_email" type="email" placeholder="e.g. targettopper@student.examguard.in" required />
+          </label>
+          <label>
+            Full Name (Apna Poora Naam)
+            <input name="name" type="text" minlength="2" placeholder="e.g. Anurag Tiwari" required
+              autocomplete="name" />
+          </label>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <label>
+              Roll Number
+              <input name="roll_no" type="text" placeholder="e.g. 77" required />
+            </label>
+            <label>
+              Mobile (Optional)
+              <input name="phone" type="tel" placeholder="9876543210" />
+            </label>
+          </div>
+          <label>
+            Create Your Password (min 6 characters)
+            <input name="password" type="password" minlength="6" placeholder="Apna password banayein" required
+              autocomplete="new-password" />
+          </label>
+          <button type="submit" class="btn-glow" style="width: 100%; margin-top: 10px;">
+            ✨ Set My Password &amp; Open Portal
+          </button>
+        </form>
+
+        <!-- Mode 3: Legacy Roll Number + 6-Digit PIN -->
+        <form id="student-form" data-stu-panel="pin" style="display: none;">
+          <p class="muted" style="margin-bottom: 14px; font-size: 0.86rem;">
+            Agar aapko institute ne 6-digit PIN diya hai to niche Roll Number aur PIN daalein.
+          </p>
+          <label>
+            Roll Number / Registration ID
+            <input name="roll_no" type="text" placeholder="e.g. ROLL001 or STUDENT-101" required
+              autocomplete="username" />
+          </label>
+          <label>
+            6-Digit Student PIN
+            <input name="pin" type="password" minlength="6" maxlength="6" placeholder="••••••" required
+              autocomplete="current-password" />
+          </label>
+          <button type="submit" class="btn-glow" style="margin-top: 10px;">
+            🔓 Start Verified Exam
+          </button>
+        </form>
+      </div>
 
       <!-- Admin / Staff / Teacher / Invigilator / Parent Form -->
-      <form id="admin-form" class="form-wrapper">
+      <form id="admin-form" class="form-wrapper" data-tab-panel="admin">
         <h1>Staff &amp; Institute Sign In</h1>
         <p class="muted" style="margin-bottom: 20px;">
           Sign in with your assigned <strong>Super Admin</strong>, <strong>Institute Admin</strong>,
@@ -136,7 +241,7 @@
       </form>
 
       <!-- Register New Institute Form -->
-      <form id="register-institute-form" class="form-wrapper">
+      <form id="register-institute-form" class="form-wrapper" data-tab-panel="register">
         <h1>Register Coaching / College</h1>
         <p class="muted" style="margin-bottom: 16px;">
           Create a new coaching or college portal account. After registering, sign in via <strong>Staff &amp; Admin Portal</strong> and request test credits from Super Admin.

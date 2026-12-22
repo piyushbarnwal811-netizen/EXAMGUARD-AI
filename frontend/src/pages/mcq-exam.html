@@ -577,6 +577,9 @@
   <!-- 4. FLOATING WEBCAM PIP -->
   <div class="mcq-floating-camera" id="floatingCameraBox">
     <video id="cameraPreview" autoplay muted playsinline></video>
+    <button type="button" id="cameraRetryBadge" style="display:none;position:absolute;inset:0;background:rgba(15,23,42,0.92);color:#fbbf24;border:none;font-size:0.65rem;font-weight:700;cursor:pointer;padding:4px;text-align:center;">
+      📷 Tap to Start Cam
+    </button>
   </div>
 
   <!-- 5. SUBMISSION SUMMARY MODAL -->
@@ -649,7 +652,7 @@
       const coachingName = query.get("coaching") || "Institute";
       const examTitle = query.get("exam") || "Objective Assessment";
       const durationMins = parseInt(query.get("duration") || "60", 10);
-      const examId = query.get("exam_id") || "exam_default";
+      const examId = query.get("exam_id") || query.get("exam") || "exam_default";
       let maxAttemptQuestions = parseInt(query.get("max_attempt") || "0", 10) || 0;
       localStorage.setItem("examguard_exam_id", examId);
 
@@ -679,7 +682,7 @@
         );
       }
 
-      function showStrictSebBlockingOverlay(_apiBase) {
+      function showStrictSebBlockingOverlay(apiBase) {
         onboardingGate.style.display = "none";
         activeExamSection.style.display = "none";
         let box = document.getElementById("mcqStrictSebGate");
@@ -690,6 +693,7 @@
         const examGuardLaunchUrl = "examguard://open?url=" + encodeURIComponent(window.location.href);
         const examGuardExeUrl = "https://github.com/piyushbarnwal811-netizen/EXAMGUARD-AI/releases/download/v1.0.0/ExamGuard.Browser.exe";
         const officialSebLaunchUrl = (location.protocol === "https:" ? "sebs://" : "seb://") + location.host + location.pathname + location.search;
+        const officialSebConfigUrl = `${apiBase || getApiBase()}/download/seb-config?url=${encodeURIComponent(window.location.href)}`;
         const officialSebDownloadUrl = "https://safeexambrowser.org/download_en.html";
         box.innerHTML = `
             <div class="seb-gate-modern exam-hero-card" style="max-width:540px;width:100%;text-align:center;">
@@ -704,9 +708,10 @@
                 <div style="margin-top:10px;padding-top:12px;border-top:1px dashed rgba(148,163,184,0.3);display:grid;gap:8px;">
                   <div style="font-size:0.78rem;color:#fbbf24;line-height:1.45;">
                     ⚠️ <strong>Windows 11 Smart App Control Blocked <code>.exe</code>?</strong><br>
-                    Unsigned <code>.exe</code> block hone par niche diya gaya <strong>Official Signed Safe Exam Browser (SEB)</strong> install karke launch karein — yeh digitally signed hai aur Smart App Control me bina error chalta hai:
+                    Unsigned <code>.exe</code> block hone par niche diya gaya <strong>Official Signed Safe Exam Browser (SEB)</strong> install karke <strong>ExamConfig (.seb)</strong> ya Launch button se kholein (camera enabled):
                   </div>
-                  <a href="${officialSebLaunchUrl}" class="btn-glow" style="padding:12px;display:block;text-decoration:none;background:linear-gradient(135deg,#0ea5e9,#10b981);">🛡️ Launch in Official Safe Exam Browser (SEB)</a>
+                  <a href="${officialSebConfigUrl}" class="btn-glow" style="padding:12px;display:block;text-decoration:none;background:linear-gradient(135deg,#0ea5e9,#10b981);">⚙️ Open with SEB Config (.seb — Camera Enabled)</a>
+                  <a href="${officialSebLaunchUrl}" class="button button-secondary" style="padding:11px;display:block;text-align:center;text-decoration:none;">🛡️ Launch in Official Safe Exam Browser (SEB)</a>
                   <a href="${officialSebDownloadUrl}" target="_blank" rel="noopener" class="button button-secondary" style="padding:11px;display:block;text-align:center;text-decoration:none;">⬇️ Download Official Signed SEB (Windows 11 Safe)</a>
                 </div>
               </div>
@@ -1054,45 +1059,78 @@
           console.warn("Could not sync server session status:", e);
         }
 
-        // Request screen wake lock so phone screen does not dim or sleep
-        if ("wakeLock" in navigator) {
-          try {
-            await navigator.wakeLock.request("screen");
-          } catch (e) { }
-        }
+        // Start Timer & load questions immediately without waiting on fullscreen/webcam prompts
+        startTimer();
+        const questionsPromise = fetchQuestions();
 
-        // Fullscreen request
+        // Request screen wake lock & fullscreen non-blocking (SEB/ExamGuard browsers can suppress prompts)
+        if ("wakeLock" in navigator) {
+          navigator.wakeLock.request("screen").catch(() => {});
+        }
         try {
           if (document.documentElement.requestFullscreen) {
-            await document.documentElement.requestFullscreen();
+            Promise.race([
+              document.documentElement.requestFullscreen().catch(() => {}),
+              new Promise((r) => setTimeout(r, 2000)),
+            ]);
           }
         } catch (e) { }
 
-        // Start Camera Preview (fallback to generic video constraint + explicit play() for mobile browsers)
-        try {
-          let stream;
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
-          } catch (_) {
-            stream = await navigator.mediaDevices.getUserMedia({ video: true });
-          }
+        // Start Camera Preview non-blocking with 3-stage fallback & interactive retry badge
+        async function startMcqCamera() {
           const video = document.getElementById("cameraPreview");
-          if (video && stream) {
-            video.srcObject = stream;
-            await video.play().catch(() => { });
+          const retryBadge = document.getElementById("cameraRetryBadge");
+          if (!navigator.mediaDevices?.getUserMedia) {
+            if (retryBadge) retryBadge.style.display = "flex";
+            return false;
           }
-        } catch (e) {
-          console.warn("Camera permission error:", e);
+          try {
+            let stream;
+            try {
+              stream = await Promise.race([
+                navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } }),
+                new Promise((_, rej) => setTimeout(() => rej(new Error("cam-timeout")), 4500)),
+              ]);
+            } catch (_) {
+              try {
+                stream = await Promise.race([
+                  navigator.mediaDevices.getUserMedia({ video: true }),
+                  new Promise((_, rej) => setTimeout(() => rej(new Error("cam-timeout")), 3500)),
+                ]);
+              } catch (_2) {
+                const devs = (await navigator.mediaDevices.enumerateDevices?.().catch(() => [])) || [];
+                const cam = devs.find((d) => d.kind === "videoinput");
+                if (!cam) throw _2;
+                stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: cam.deviceId } } });
+              }
+            }
+            if (video && stream) {
+              video.srcObject = stream;
+              await video.play().catch(() => { });
+              if (retryBadge) retryBadge.style.display = "none";
+              window.ExamGuardAIProctor?.start?.();
+              return true;
+            }
+          } catch (e) {
+            console.warn("Camera permission error:", e);
+            if (retryBadge) retryBadge.style.display = "flex";
+          }
+          return false;
         }
 
+        const retryCamBtn = document.getElementById("cameraRetryBadge");
+        if (retryCamBtn) {
+          retryCamBtn.onclick = () => startMcqCamera();
+        }
+        startMcqCamera().then((ok) => {
+          if (!ok && !examFinalized) {
+            setTimeout(() => { if (!examFinalized) startMcqCamera(); }, 2500);
+          }
+        });
+
         document.dispatchEvent(new Event("examguard:student-ready"));
-        window.ExamGuardAIProctor?.start?.();
 
-        // Start Timer with server-validated remaining seconds
-        startTimer();
-
-        // Fetch Questions & Restore saved answers
-        await fetchQuestions();
+        await questionsPromise;
       }
 
       // Fetch Questions from API (with retry)
@@ -1114,7 +1152,13 @@
               return;
             }
           } else {
-            throw new Error(`HTTP ${res.status}`);
+            const errBody = await res.json().catch(() => ({}));
+            const detailMsg = errBody.detail || `HTTP ${res.status}`;
+            if (res.status === 403 && String(detailMsg).includes("STRICT_SEB_REQUIRED")) {
+              showStrictSebBlockingOverlay(apiBase);
+              return;
+            }
+            throw new Error(detailMsg);
           }
         } catch (e) {
           console.warn("API questions failed:", e);

@@ -207,6 +207,314 @@ async def student_login(
     return await _verify_student_pin(payload, request, db)
 
 
+def institute_shared_student_email(inst: Institute) -> str:
+    base = (inst.code or inst.username or inst.name or f"inst{inst.id}").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "", base)[:32] or f"inst{inst.id}"
+    return f"{slug}@student.examguard.in"
+
+
+def _institute_slug(inst: Institute) -> str:
+    base = (inst.code or inst.username or inst.name or f"inst{inst.id}").strip().lower()
+    return re.sub(r"[^a-z0-9]+", "", base)[:32] or f"inst{inst.id}"
+
+
+async def _find_institute_by_student_identifier(
+    db: AsyncSession,
+    identifier: str,
+) -> Institute | None:
+    ident = identifier.strip().lower()
+    if not ident:
+        return None
+    insts = (
+        await db.execute(
+            select(Institute).where(
+                Institute.deleted_at.is_(None),
+                Institute.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    clean_admin_user = settings.ADMIN_USERNAME.strip().lower()
+    for inst in insts:
+        if inst.username.strip().lower() == clean_admin_user:
+            continue
+        slug = _institute_slug(inst)
+        accepted = {
+            institute_shared_student_email(inst),
+            f"{slug}@student.examguard.ai",
+            f"{slug}@examguard.in",
+            f"{slug}@examguard.ai",
+            inst.username.strip().lower(),
+            inst.code.strip().lower() if inst.code else "",
+            inst.email.strip().lower() if inst.email else "",
+            inst.name.strip().lower(),
+        }
+        if ident in accepted:
+            return inst
+    return None
+
+
+class StudentPasswordRegisterRequest(BaseModel):
+    coaching_email: str = Field(..., min_length=2, max_length=255)
+    name: str = Field(..., min_length=2, max_length=120)
+    roll_no: str = Field(..., min_length=1, max_length=50)
+    password: str = Field(..., min_length=6, max_length=128)
+    phone: str | None = Field(default=None, max_length=30)
+
+
+class StudentPasswordLoginRequest(BaseModel):
+    email: str = Field(..., min_length=2, max_length=255)
+    roll_no: str | None = Field(default=None, max_length=50)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+@router.get("/coaching-student-emails")
+async def list_coaching_student_emails(
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Lists active coaching institutes and their shared special student login email."""
+    insts = (
+        await db.execute(
+            select(Institute)
+            .where(
+                Institute.deleted_at.is_(None),
+                Institute.is_active.is_(True),
+                Institute.status == "ACTIVE",
+            )
+            .order_by(Institute.name.asc())
+        )
+    ).scalars().all()
+    clean_admin_user = settings.ADMIN_USERNAME.strip().lower()
+    return [
+        {
+            "id": inst.id,
+            "name": inst.name,
+            "code": inst.code,
+            "shared_student_email": institute_shared_student_email(inst),
+        }
+        for inst in insts
+        if inst.username.strip().lower() != clean_admin_user
+    ]
+
+
+@router.post("/student-register-password", response_model=TokenResponse)
+async def student_register_password(
+    payload: StudentPasswordRegisterRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"student-reg:{client_ip}", max(120, settings.LOGIN_RATE_LIMIT_PER_MINUTE * 3))
+
+    inst = await _find_institute_by_student_identifier(db, payload.coaching_email)
+    if not inst:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Coaching institute ya special student email nahi mila. Apne teacher se coaching ka special email verify karein.",
+        )
+
+    clean_roll = payload.roll_no.strip().upper()
+    clean_name = payload.name.strip()
+    scoped_roll = f"{clean_roll}#I{inst.id}"[:50]
+
+    student = (
+        await db.execute(
+            select(Student)
+            .where(
+                Student.institute_id == inst.id,
+                or_(Student.roll_no == clean_roll, Student.roll_no == scoped_roll),
+                Student.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if student is None:
+        global_match = (
+            await db.execute(select(Student).where(Student.roll_no == clean_roll).limit(1))
+        ).scalar_one_or_none()
+        if global_match is not None:
+            if global_match.institute_id in (None, inst.id):
+                student = global_match
+            else:
+                clean_roll = scoped_roll
+
+    if student is not None:
+        if student.password_hash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Is Roll Number ka password pehle se bana hua hai. Kripya seedha Student Login karein.",
+            )
+        old_first = re.sub(r"[^a-z0-9]", "", (student.name or "").strip().lower().split()[0]) if (student.name or "").strip() else ""
+        new_first = re.sub(r"[^a-z0-9]", "", clean_name.lower().split()[0]) if clean_name else ""
+        if old_first and new_first and old_first != new_first:
+            has_sess = (
+                await db.execute(select(ExamSession.id).where(ExamSession.student_id == student.id).limit(1))
+            ).scalar_one_or_none()
+            if has_sess is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Roll Number '{payload.roll_no.strip()}' is coaching me pehle se '{student.name}' ke naam par registered hai. Kripya apna sahi Roll Number dalein.",
+                )
+        student.name = clean_name
+        student.institute_id = inst.id
+        if payload.phone:
+            student.phone = payload.phone.strip()
+        student.password_hash = hash_secret(payload.password)
+    else:
+        slug = _institute_slug(inst)
+        safe_email = f"{re.sub(r'[^a-z0-9._-]+', '.', clean_roll.lower()).strip('.')}@{slug}.student.examguard.in"
+        email_exists = (
+            await db.execute(select(Student.id).where(func.lower(Student.email) == safe_email).limit(1))
+        ).scalar_one_or_none()
+        if email_exists is not None:
+            safe_email = f"{re.sub(r'[^a-z0-9._-]+', '.', clean_roll.lower()).strip('.')}.{secrets.token_hex(2)}@{slug}.student.examguard.in"
+
+        student = Student(
+            institute_id=inst.id,
+            name=clean_name,
+            roll_no=clean_roll,
+            email=safe_email,
+            phone=payload.phone.strip() if payload.phone else None,
+            password_hash=hash_secret(payload.password),
+            status="ACTIVE",
+        )
+        db.add(student)
+
+    await db.commit()
+    await db.refresh(student)
+
+    token = create_access_token(
+        {
+            "sub": student.roll_no or student.email,
+            "role": "student",
+            "student_id": student.id,
+            "institute_id": inst.id,
+            "roll_no": student.roll_no,
+            "candidate_name": student.name,
+            "coaching_name": inst.name,
+        }
+    )
+    return TokenResponse(
+        access_token=token,
+        role="student",
+        student_id=student.id,
+        roll_no=student.roll_no,
+        institute_id=inst.id,
+        institute_name=inst.name,
+        full_name=student.name,
+        redirect_url="student-dashboard.html",
+    )
+
+
+@router.post("/student-password-login", response_model=TokenResponse)
+async def student_password_login(
+    payload: StudentPasswordLoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    client_ip = get_client_ip(request)
+    check_rate_limit(f"student-pw-login:{client_ip}", max(120, settings.LOGIN_RATE_LIMIT_PER_MINUTE * 3))
+
+    ident = payload.email.strip().lower()
+    inst = await _find_institute_by_student_identifier(db, ident)
+    student: Student | None = None
+
+    if inst is not None:
+        raw_roll = (payload.roll_no or "").strip().upper()
+        if not raw_roll:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"'{inst.name}' ke special email ke saath apna Roll Number bhi dalein.",
+            )
+        scoped_roll = f"{raw_roll}#I{inst.id}"[:50]
+        student = (
+            await db.execute(
+                select(Student)
+                .where(
+                    Student.institute_id == inst.id,
+                    or_(Student.roll_no == raw_roll, Student.roll_no == scoped_roll),
+                    Student.deleted_at.is_(None),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if not student:
+            student = (
+                await db.execute(
+                    select(Student)
+                    .where(
+                        Student.roll_no == raw_roll,
+                        Student.institute_id.is_(None),
+                        Student.deleted_at.is_(None),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+    else:
+        student = (
+            await db.execute(
+                select(Student)
+                .where(
+                    or_(
+                        func.lower(Student.email) == ident,
+                        Student.roll_no == payload.email.strip().upper(),
+                    ),
+                    Student.deleted_at.is_(None),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if student and student.institute_id:
+            inst = await db.get(Institute, int(student.institute_id))
+
+    if not student:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Student account nahi mila. Pehle 'Create My Password' tab se apna account/password set karein.",
+        )
+
+    if student.status != "ACTIVE" or student.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student account is inactive.",
+        )
+
+    if not student.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Is account ka password abhi set nahi hai. Pehle 'Create My Password' par click karke apna password banayein.",
+        )
+
+    if not verify_secret(payload.password, student.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Galat password. Kripya sahi password dalein.",
+        )
+
+    coaching_name = inst.name if inst else None
+    token = create_access_token(
+        {
+            "sub": student.roll_no or student.email,
+            "role": "student",
+            "student_id": student.id,
+            "institute_id": student.institute_id,
+            "roll_no": student.roll_no,
+            "candidate_name": student.name,
+            "coaching_name": coaching_name,
+        }
+    )
+    return TokenResponse(
+        access_token=token,
+        role="student",
+        student_id=student.id,
+        roll_no=student.roll_no,
+        institute_id=student.institute_id,
+        institute_name=coaching_name,
+        full_name=student.name,
+        redirect_url="student-dashboard.html",
+    )
+
+
 def _verify_admin_password(plain_password: str, stored_password: str) -> bool:
     if not stored_password:
         return False

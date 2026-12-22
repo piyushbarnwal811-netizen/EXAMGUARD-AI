@@ -117,14 +117,29 @@ async function startCamera(options = {}) {
   });
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: "user",
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-      },
-    });
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+      });
+    } catch (_err1) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+      } catch (_err2) {
+        const devices = (await navigator.mediaDevices.enumerateDevices?.().catch(() => [])) || [];
+        const cam = devices.find((d) => d.kind === "videoinput");
+        if (!cam) throw _err2;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { deviceId: { exact: cam.deviceId } },
+        });
+      }
+    }
 
     cameraState.stream = stream;
     cameraState.status = "running";

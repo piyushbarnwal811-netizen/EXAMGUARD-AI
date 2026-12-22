@@ -314,6 +314,24 @@ async function startInviteExam() {
 
 window.ExamGuardStartInvite = startInviteExam;
 
+function persistStudentAuthAndRedirect(data) {
+  localStorage.removeItem("examguard_admin_token");
+  localStorage.removeItem("adminToken");
+  localStorage.removeItem("examguard_is_super_admin");
+  saveToken(data.access_token, data.session_id || "");
+  localStorage.setItem("user_role", "student");
+  if (data.institute_name) {
+    localStorage.setItem("examguard_institute_name", data.institute_name);
+  }
+  if (data.roll_no) {
+    localStorage.setItem("examguard_roll_no", data.roll_no);
+  }
+  if (data.full_name) {
+    localStorage.setItem("examguard_student_name", data.full_name);
+  }
+  window.location.href = data.redirect_url || "student-dashboard.html";
+}
+
 async function handleStudentLogin(event) {
   event.preventDefault();
   const form = event.currentTarget;
@@ -328,11 +346,104 @@ async function handleStudentLogin(event) {
       studentPin: pin,
       student_pin: pin,
     });
-    saveToken(data.access_token, data.session_id);
     setStatus("Login successful. Opening dashboard...", "success");
-    window.location.href = "student-dashboard.html";
+    persistStudentAuthAndRedirect(data);
   } catch (error) {
     setStatus(error.message, "warning");
+  }
+}
+
+async function handleStudentPasswordLogin(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const email = (form.email?.value || "").trim();
+  const rollNo = (form.roll_no?.value || "").trim();
+  const password = form.password?.value || "";
+  if (!email || !password) {
+    setStatus("Please enter coaching student email and password.", "warning");
+    return;
+  }
+  showBusy("Signing in to student portal…");
+  try {
+    const data = await postJson("/auth/student-password-login", {
+      email,
+      roll_no: rollNo || null,
+      password,
+    });
+    setStatus("Login successful! Opening your exams & results...", "success");
+    persistStudentAuthAndRedirect(data);
+  } catch (error) {
+    setStatus(error.message, "warning");
+  }
+}
+
+async function handleStudentPasswordRegister(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const coachingEmail = (form.coaching_email?.value || "").trim();
+  const name = (form.name?.value || "").trim();
+  const rollNo = (form.roll_no?.value || "").trim();
+  const phone = (form.phone?.value || "").trim();
+  const password = form.password?.value || "";
+  if (!coachingEmail || !name || !rollNo || !password) {
+    setStatus("Please fill coaching email, full name, roll number, and password.", "warning");
+    return;
+  }
+  showBusy("Creating your student account…");
+  try {
+    const data = await postJson("/auth/student-register-password", {
+      coaching_email: coachingEmail,
+      name,
+      roll_no: rollNo,
+      phone: phone || null,
+      password,
+    });
+    setStatus("Password created! Opening your exams & results...", "success");
+    persistStudentAuthAndRedirect(data);
+  } catch (error) {
+    setStatus(error.message, "warning");
+  }
+}
+
+async function populateCoachingStudentEmailPickers() {
+  const loginSel = qs("#stuLoginCoachingPicker");
+  const regSel = qs("#stuRegCoachingPicker");
+  if (!loginSel && !regSel) return;
+  try {
+    const list = await getJson("/auth/coaching-student-emails");
+    if (!Array.isArray(list) || !list.length) return;
+    const optionsHtml = list
+      .map(
+        (c) =>
+          `<option value="${escapeHtml(c.shared_student_email)}">${escapeHtml(c.name)} (${escapeHtml(c.shared_student_email)})</option>`
+      )
+      .join("");
+    if (loginSel) {
+      loginSel.innerHTML = `<option value="">-- Coaching chunein (${list.length} available) --</option>${optionsHtml}`;
+      loginSel.addEventListener("change", () => {
+        const inp = qs('#student-pw-login-form input[name="email"]');
+        if (inp && loginSel.value) inp.value = loginSel.value;
+      });
+    }
+    if (regSel) {
+      regSel.innerHTML = `<option value="">-- Coaching chunein (${list.length} available) --</option>${optionsHtml}`;
+      regSel.addEventListener("change", () => {
+        const inp = qs('#student-pw-register-form input[name="coaching_email"]');
+        if (inp && regSel.value) inp.value = regSel.value;
+      });
+    }
+    const params = new URLSearchParams(window.location.search);
+    const presetEmail = params.get("coaching_email") || params.get("student_email") || "";
+    if (presetEmail) {
+      const loginInp = qs('#student-pw-login-form input[name="email"]');
+      const regInp = qs('#student-pw-register-form input[name="coaching_email"]');
+      if (loginInp) loginInp.value = presetEmail;
+      if (regInp) regInp.value = presetEmail;
+      if (loginSel) loginSel.value = presetEmail;
+      if (regSel) regSel.value = presetEmail;
+    }
+  } catch (_err) {
+    // Non-blocking: students can still type coaching shared email manually
   }
 }
 
@@ -3129,21 +3240,35 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Tab switching on login page
   if (isLoginPage) {
-    const tabButtons = document.querySelectorAll('.tab-btn');
-    const studentForm = qs('#student-form');
-    const adminForm = qs('#admin-form');
-    tabButtons.forEach(btn => {
-      btn.addEventListener('click', () => {
+    const tabButtons = document.querySelectorAll(".tab-btn");
+    const tabPanels = document.querySelectorAll("[data-tab-panel]");
+    tabButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
         const tab = btn.dataset.tab;
-        tabButtons.forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-        if (studentForm && adminForm) {
-          studentForm.classList.toggle('active', tab === 'student');
-          adminForm.classList.toggle('active', tab === 'admin');
-        }
+        tabButtons.forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+        tabPanels.forEach((panel) => {
+          panel.classList.toggle("active", panel.dataset.tabPanel === tab);
+        });
       });
     });
+
+    const stuModeBtns = document.querySelectorAll(".stu-mode-btn");
+    const stuModePanels = document.querySelectorAll("[data-stu-panel]");
+    stuModeBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.stuMode;
+        stuModeBtns.forEach((b) => b.classList.toggle("active", b.dataset.stuMode === mode));
+        stuModePanels.forEach((p) => {
+          p.style.display = p.dataset.stuPanel === mode ? "block" : "none";
+        });
+      });
+    });
+
+    populateCoachingStudentEmailPickers();
   }
 
+  qs("#student-pw-login-form")?.addEventListener("submit", handleStudentPasswordLogin);
+  qs("#student-pw-register-form")?.addEventListener("submit", handleStudentPasswordRegister);
   qs("#student-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     await handleStudentLogin(e);

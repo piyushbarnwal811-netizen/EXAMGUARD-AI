@@ -124,6 +124,7 @@ def _ensure_student_invite_columns(sync_conn) -> None:
     )
     columns = {
         "invite_token_hash": "VARCHAR(255)",
+        "password_hash": "VARCHAR(255)",
         "is_invite_used": (
             "BOOLEAN NOT NULL DEFAULT FALSE"
             if sync_conn.dialect.name == "postgresql"

@@ -261,6 +261,7 @@ def enforce_exam_device_and_browser_policy(
             request.headers.get("x-safe-exam-browser-configkeyhash")
             or request.headers.get("x-safe-exam-browser-requesthash")
             or request.headers.get("x-safeexambrowser")
+            or request.headers.get("x-examguard-browser")
         )
         if not (_SEB_UA_RE.search(ua) or has_seb_header):
             raise HTTPException(

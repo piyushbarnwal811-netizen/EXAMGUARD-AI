@@ -1925,12 +1925,49 @@ async def _student_can_access_exam(db: AsyncSession, student: Student, ex: Exam)
     return False
 
 
+def _session_has_student_responses(
+    sess: ExamSession,
+    resp_rows: list[tuple[Response, Question]],
+) -> bool:
+    for r, q in resp_rows:
+        if r.session_id is not None:
+            if r.session_id == sess.id:
+                return True
+        elif sess.exam_id is None or q.exam_id is None or q.exam_id == sess.exam_id:
+            return True
+    return False
+
+
+def _is_session_gradable(
+    sess: ExamSession,
+    ex: Exam | None,
+    sess_has_responses: bool,
+    now_utc: datetime,
+) -> bool:
+    if sess.end_time is not None:
+        return True
+    if not sess_has_responses:
+        return False
+    if ex is None or str(ex.status or "").upper() == "ENDED":
+        return True
+    if get_exam_schedule_state(ex, now_utc=now_utc).get("state") == "ENDED":
+        return True
+    if sess.start_time is not None:
+        st = sess.start_time if sess.start_time.tzinfo else sess.start_time.replace(tzinfo=timezone.utc)
+        duration_s = max(60, int(ex.duration_minutes or 60) * 60)
+        if (now_utc - st).total_seconds() >= duration_s + 120:
+            return True
+    return False
+
+
 @router.get("/student/portal-summary")
 async def get_student_portal_summary(
     db: AsyncSession = Depends(get_db),
     subject: dict[str, object] = Depends(require_student),
 ) -> dict[str, Any]:
     """Returns tenant-scoped profile, categorized exam tabs, and completed sessions for Student Portal."""
+    from app.api.auth import institute_shared_student_email
+
     student_id = int(subject["student_id"])
     student = await db.get(Student, student_id)
     if not student:
@@ -1938,15 +1975,19 @@ async def get_student_portal_summary(
 
     inst_id = student.institute_id or get_subject_institute_id(subject)
     institute_name = str(subject.get("coaching_name") or "").strip() or None
-    if inst_id is not None and not institute_name:
+    shared_student_email: str | None = None
+    if inst_id is not None:
         inst = await db.get(Institute, int(inst_id))
         if inst:
-            institute_name = inst.name
+            if not institute_name:
+                institute_name = inst.name
+            shared_student_email = institute_shared_student_email(inst)
 
     exam_stmt = select(Exam).where(Exam.status != "CANCELLED").order_by(Exam.id.desc())
     if inst_id is not None:
         exam_stmt = exam_stmt.where(Exam.institute_id == int(inst_id))
     all_exams = (await db.execute(exam_stmt)).scalars().all()
+    exam_by_id: dict[int, Exam] = {int(ex.id): ex for ex in all_exams}
 
     accessible_exams = [ex for ex in all_exams if await _student_can_access_exam(db, student, ex)]
 
@@ -1958,52 +1999,60 @@ async def get_student_portal_summary(
         )
     ).scalars().all()
 
-    ongoing_exam_ids = {s.exam_id for s in all_sessions if s.end_time is None and s.exam_id is not None}
-    completed_exam_ids = {s.exam_id for s in all_sessions if s.end_time is not None and s.exam_id is not None}
-
-    exams_upcoming = [_serialize_student_exam(ex) for ex in accessible_exams if ex.status == "SCHEDULED"]
-    exams_available = [_serialize_student_exam(ex) for ex in accessible_exams if ex.status == "LIVE"]
-    exams_ongoing = [_serialize_student_exam(ex) for ex in accessible_exams if ex.id in ongoing_exam_ids]
-    exams_completed = [
-        _serialize_student_exam(ex)
-        for ex in accessible_exams
-        if ex.status == "ENDED" or ex.id in completed_exam_ids
-    ]
-
-    sessions = [s for s in all_sessions if s.end_time is not None]
-    default_questions = await resolve_questions_for_scope(db, inst_id, None)
-    responses = (
-        await db.execute(select(Response).where(Response.student_id == student_id))
-    ).scalars().all()
-    completed_summary = []
-    for s in sessions:
-        sess_questions = (
-            await resolve_questions_for_scope(db, s.institute_id or inst_id, s.exam_id)
-            if s.exam_id
-            else default_questions
+    resp_rows = (
+        await db.execute(
+            select(Response, Question)
+            .join(Question, Question.id == Response.question_id)
+            .where(Response.student_id == student_id)
         )
-        ex_obj = await db.get(Exam, int(s.exam_id)) if s.exam_id else None
-        max_att = _extract_max_attempt_questions(ex_obj)
-        q_map = {q.id: q.correct_option for q in sess_questions}
-        total_q, _ = effective_paper_target(sess_questions, max_att)
-        sess_resps = [
-            r for r in responses
-            if (r.session_id is None or r.session_id == s.id) and (not q_map or r.question_id in q_map)
-        ]
-        answered = len(sess_resps)
-        correct = sum(1 for r in sess_resps if q_map.get(r.question_id) == r.selected_option)
-        pct = round((correct / total_q) * 100, 1) if total_q else None
-        completed_summary.append({
-            "session_id": s.id,
-            "exam_id": s.exam_id,
-            "location": s.location,
-            "status": s.status,
-            "answered_count": answered,
-            "correct_count": correct,
-            "total_questions": total_q,
-            "score_percentage": pct,
-            "submitted_at": s.end_time.isoformat() if s.end_time else None,
-        })
+    ).all()
+
+    now_utc = datetime.now(timezone.utc)
+    gradable_sessions: list[ExamSession] = []
+    ongoing_sessions: list[ExamSession] = []
+    for s in all_sessions:
+        ex_obj = exam_by_id.get(int(s.exam_id)) if s.exam_id else None
+        if s.exam_id and ex_obj is None:
+            ex_obj = await db.get(Exam, int(s.exam_id))
+            if ex_obj:
+                exam_by_id[int(ex_obj.id)] = ex_obj
+        has_resps = _session_has_student_responses(s, resp_rows)
+        if _is_session_gradable(s, ex_obj, has_resps, now_utc):
+            gradable_sessions.append(s)
+        else:
+            ongoing_sessions.append(s)
+
+    ongoing_exam_ids = {s.exam_id for s in ongoing_sessions if s.exam_id is not None}
+    completed_exam_ids = {s.exam_id for s in gradable_sessions if s.exam_id is not None}
+
+    exams_upcoming: list[dict[str, Any]] = []
+    exams_available: list[dict[str, Any]] = []
+    exams_ongoing: list[dict[str, Any]] = []
+    exams_completed: list[dict[str, Any]] = []
+
+    for ex in accessible_exams:
+        sched_state = get_exam_schedule_state(ex, now_utc=now_utc).get("state")
+        serialized = _serialize_student_exam(ex)
+        if ex.id in ongoing_exam_ids:
+            exams_ongoing.append(serialized)
+        if ex.status == "ENDED" or sched_state == "ENDED" or ex.id in completed_exam_ids:
+            exams_completed.append(serialized)
+        elif ex.status != "DRAFT" and sched_state == "NOT_STARTED":
+            exams_upcoming.append(serialized)
+        elif sched_state == "OPEN" and not (
+            ex.id in completed_exam_ids and int(ex.max_attempts or 1) <= 1
+        ):
+            exams_available.append(serialized)
+
+    completed_summary = []
+    for s in gradable_sessions:
+        ex_obj = exam_by_id.get(int(s.exam_id)) if s.exam_id else None
+        res = await compute_session_mcq_result(
+            db, s, ex_obj, prefetched_resp_rows=resp_rows
+        )
+        res["location"] = s.location
+        res["score_percentage"] = res.get("percentage")
+        completed_summary.append(res)
 
     return {
         "student": {
@@ -2014,9 +2063,11 @@ async def get_student_portal_summary(
             "phone": student.phone,
             "course_id": student.course_id,
             "batch_id": student.batch_id,
+            "shared_student_email": shared_student_email,
         },
         "institute_id": inst_id,
         "institute_name": institute_name,
+        "shared_student_email": shared_student_email,
         "available_exams": exams_available,
         "exams_upcoming": exams_upcoming,
         "exams_available": exams_available,
@@ -2120,7 +2171,22 @@ async def start_student_exam_session(
         except Exception:
             proctor_cfg = {}
 
+    import urllib.parse
+
     launch_page = "exam.html" if exam.exam_mode == "CODING" else "mcq-exam.html"
+    q_parts = {
+        "exam_id": exam.slug,
+        "exam": exam.title,
+        "coaching": exam.coaching_name,
+        "duration": str(exam.duration_minutes),
+    }
+    if proctor_cfg.get("strict_safe_browser") and proctor_cfg.get("block_mobile"):
+        q_parts["strict_mode"] = "1"
+    else:
+        if proctor_cfg.get("strict_safe_browser"):
+            q_parts["strict_seb"] = "1"
+        if proctor_cfg.get("block_mobile"):
+            q_parts["block_mobile"] = "1"
     return {
         "access_token": token,
         "session_id": active_sess.id,
@@ -2129,7 +2195,7 @@ async def start_student_exam_session(
         "exam_mode": exam.exam_mode,
         "duration_minutes": exam.duration_minutes,
         "proctor_config": proctor_cfg,
-        "launch_url": f"{launch_page}?exam={exam.slug}",
+        "launch_url": f"{launch_page}?{urllib.parse.urlencode(q_parts)}",
     }
 
 
@@ -2143,8 +2209,7 @@ async def get_student_results(
         await db.execute(
             select(ExamSession, Exam)
             .outerjoin(Exam, Exam.id == ExamSession.exam_id)
-            .where(ExamSession.student_id == student_id, ExamSession.end_time.is_not(None))
-            .order_by(ExamSession.end_time.desc())
+            .where(ExamSession.student_id == student_id)
         )
     ).all()
 
@@ -2156,8 +2221,26 @@ async def get_student_results(
         )
     ).all()
 
+    now_utc = datetime.now(timezone.utc)
+    gradable_rows = [
+        (sess, ex)
+        for sess, ex in rows
+        if _is_session_gradable(
+            sess, ex, _session_has_student_responses(sess, resp_rows), now_utc
+        )
+    ]
+    gradable_rows.sort(
+        key=lambda pair: (
+            (pair[0].end_time or pair[0].start_time).replace(tzinfo=timezone.utc)
+            if (pair[0].end_time or pair[0].start_time)
+            and (pair[0].end_time or pair[0].start_time).tzinfo is None
+            else (pair[0].end_time or pair[0].start_time or now_utc)
+        ),
+        reverse=True,
+    )
+
     out = []
-    for sess, ex in rows:
+    for sess, ex in gradable_rows:
         out.append(
             await compute_session_mcq_result(
                 db, sess, ex, prefetched_resp_rows=resp_rows
