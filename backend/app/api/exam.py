@@ -112,7 +112,7 @@ async def resolve_questions_for_scope(
     if exam_id is not None:
         res = await db.execute(
             select(Question)
-            .where(Question.exam_id == int(exam_id))
+            .where(Question.exam_id == int(exam_id), Question.is_archived.is_(False))
             .order_by(Question.id)
         )
         questions = res.scalars().all()
@@ -129,10 +129,9 @@ async def resolve_questions_for_scope(
             )
             .order_by(Question.id)
         )
-        questions = res.scalars().all()
-        if questions:
-            return questions
+        return res.scalars().all()
 
+    # Only truly unscoped standalone demo sessions (neither institute nor exam) may see global demo questions
     res = await db.execute(
         select(Question)
         .where(
@@ -142,17 +141,7 @@ async def resolve_questions_for_scope(
         )
         .order_by(Question.id)
     )
-    questions = res.scalars().all()
-    if questions:
-        return questions
-
-    if institute_id is None and exam_id is None:
-        return (
-            await db.execute(
-                select(Question).where(Question.is_archived.is_(False)).order_by(Question.id)
-            )
-        ).scalars().all()
-    return []
+    return res.scalars().all()
 
 
 def _extract_max_attempt_questions(exam_obj: Exam | None) -> int | None:
@@ -359,8 +348,6 @@ async def get_questions(
                     pass
 
     questions = await resolve_questions_for_scope(db, inst_id, int(exam_id) if exam_id else None)
-    if not questions and inst_id is None and not exam_id:
-        questions = (await db.execute(select(Question).order_by(Question.id))).scalars().all()
 
     student_id = int(subject.get("student_id", 1))
 
@@ -407,6 +394,8 @@ async def get_exam_session_status(
     # Enforce auto-submit timestamp if timer ran out
     if remaining_seconds == 0 and session.end_time is None:
         session.end_time = now
+        if session.status not in {"FROZEN", "TERMINATED"}:
+            session.status = "SUBMITTED"
         await db.commit()
 
     exam_obj = await db.get(Exam, int(session.exam_id)) if session.exam_id else None
@@ -416,6 +405,8 @@ async def get_exam_session_status(
         remaining_seconds = min(remaining_seconds, window_remaining)
         if remaining_seconds == 0 and session.end_time is None:
             session.end_time = now
+            if session.status not in {"FROZEN", "TERMINATED"}:
+                session.status = "SUBMITTED"
             is_submitted = True
             await db.commit()
 
@@ -753,6 +744,8 @@ async def save_timestamp(
                     "result": await compute_session_mcq_result(db, session),
                 }
             session.end_time = timestamp
+            if session.status not in {"FROZEN", "TERMINATED"}:
+                session.status = "SUBMITTED"
 
     db.add(
         ExamLog(
@@ -1030,15 +1023,15 @@ def _parse_sheet_to_questions(content: bytes, filename: str) -> tuple[list[dict]
     if missing:
         return [], [f"Missing required columns: {', '.join(missing)}. Please download and use the provided template."]
 
-def _clean_cell_str(value: Any) -> str:
-    if pd.isna(value):
-        return ""
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value).strip()
-
+    def _clean_cell_str(value: Any) -> str:
+        if pd.isna(value):
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return re.sub(r"\s+", " ", str(value)).strip()
 
     parsed: list[dict] = []
+    seen_in_sheet: set[tuple[str, str, str, str, str]] = set()
     for idx, row in df.iterrows():
         row_num = idx + 2
         q_text = _clean_cell_str(row[header_map["question"]])
@@ -1081,6 +1074,11 @@ def _clean_cell_str(value: Any) -> str:
                 errors.append(f"Row {row_num}: Answer '{raw_ans}' does not match A, B, C, D or any option text.")
                 continue
 
+        dedup_key = (q_text.lower(), opt_a.lower(), opt_b.lower(), opt_c.lower(), opt_d.lower())
+        if dedup_key in seen_in_sheet:
+            continue
+        seen_in_sheet.add(dedup_key)
+
         parsed.append({
             "question_text": q_text,
             "option_a": opt_a,
@@ -1091,6 +1089,38 @@ def _clean_cell_str(value: Any) -> str:
         })
 
     return parsed, errors
+
+
+def _question_dedup_key(q_text: str, opt_a: str, opt_b: str, opt_c: str, opt_d: str) -> tuple[str, str, str, str, str]:
+    return (
+        re.sub(r"\s+", " ", q_text or "").strip().lower(),
+        re.sub(r"\s+", " ", opt_a or "").strip().lower(),
+        re.sub(r"\s+", " ", opt_b or "").strip().lower(),
+        re.sub(r"\s+", " ", opt_c or "").strip().lower(),
+        re.sub(r"\s+", " ", opt_d or "").strip().lower(),
+    )
+
+
+async def _existing_bank_dedup_keys(
+    db: AsyncSession,
+    tenant_id: int | None,
+) -> set[tuple[str, str, str, str, str]]:
+    stmt = select(
+        Question.question_text,
+        Question.option_a,
+        Question.option_b,
+        Question.option_c,
+        Question.option_d,
+    ).where(
+        Question.exam_id.is_(None),
+        Question.is_archived.is_(False),
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(Question.institute_id == tenant_id)
+    else:
+        stmt = stmt.where(Question.institute_id.is_(None))
+    rows = (await db.execute(stmt)).all()
+    return {_question_dedup_key(*r) for r in rows}
 
 
 @router.post("/admin/questions/upload-sheet", response_model=BulkQuestionImportResult)
@@ -1122,27 +1152,36 @@ async def upload_questions_sheet(
             detail={"message": "Could not parse questions", "errors": errors},
         )
 
-    new_questions = [
-        Question(
-            institute_id=tenant_id,
-            created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
-            question_text=r["question_text"],
-            option_a=r["option_a"],
-            option_b=r["option_b"],
-            option_c=r["option_c"],
-            option_d=r["option_d"],
-            correct_option=r["correct_option"],
+    existing_keys = await _existing_bank_dedup_keys(db, tenant_id)
+    new_questions: list[Question] = []
+    skipped_dups = 0
+    for r in parsed_rows:
+        key = _question_dedup_key(r["question_text"], r["option_a"], r["option_b"], r["option_c"], r["option_d"])
+        if key in existing_keys:
+            skipped_dups += 1
+            continue
+        existing_keys.add(key)
+        new_questions.append(
+            Question(
+                institute_id=tenant_id,
+                created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
+                question_text=r["question_text"],
+                option_a=r["option_a"],
+                option_b=r["option_b"],
+                option_c=r["option_c"],
+                option_d=r["option_d"],
+                correct_option=r["correct_option"],
+            )
         )
-        for r in parsed_rows
-    ]
 
-    db.add_all(new_questions)
-    await db.commit()
+    if new_questions:
+        db.add_all(new_questions)
+        await db.commit()
 
     return BulkQuestionImportResult(
         status="success",
         imported_count=len(new_questions),
-        skipped_count=len(errors),
+        skipped_count=len(errors) + skipped_dups,
         errors=errors[:20],
     )
 
@@ -1153,32 +1192,41 @@ async def create_bulk_questions(
     db: AsyncSession = Depends(get_db),
     admin: dict[str, object] = Depends(require_teacher),
 ) -> BulkQuestionImportResult:
-    """Inserts a list of parsed questions into the database in a single transaction."""
+    """Inserts a list of parsed questions into the database in a single transaction (deduped against active bank)."""
     if not payload:
         raise HTTPException(status_code=400, detail="Question list cannot be empty.")
 
     tenant_id = require_tenant_institute_id(admin)
-    new_questions = [
-        Question(
-            institute_id=tenant_id,
-            created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
-            question_text=p.question_text,
-            option_a=p.option_a,
-            option_b=p.option_b,
-            option_c=p.option_c,
-            option_d=p.option_d,
-            correct_option=p.correct_option,
+    existing_keys = await _existing_bank_dedup_keys(db, tenant_id)
+    new_questions: list[Question] = []
+    skipped_dups = 0
+    for p in payload:
+        key = _question_dedup_key(p.question_text, p.option_a, p.option_b, p.option_c, p.option_d)
+        if key in existing_keys:
+            skipped_dups += 1
+            continue
+        existing_keys.add(key)
+        new_questions.append(
+            Question(
+                institute_id=tenant_id,
+                created_by_user_id=int(admin["user_id"]) if admin.get("user_id") else None,
+                question_text=p.question_text,
+                option_a=p.option_a,
+                option_b=p.option_b,
+                option_c=p.option_c,
+                option_d=p.option_d,
+                correct_option=p.correct_option,
+            )
         )
-        for p in payload
-    ]
 
-    db.add_all(new_questions)
-    await db.commit()
+    if new_questions:
+        db.add_all(new_questions)
+        await db.commit()
 
     return BulkQuestionImportResult(
         status="success",
         imported_count=len(new_questions),
-        skipped_count=0,
+        skipped_count=skipped_dups,
     )
 
 

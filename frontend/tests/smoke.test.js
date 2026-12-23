@@ -358,5 +358,7 @@ test("shared coaching student email login, self-set password, and unified studen
   assert.match(read("src/pages/admin-live.html"), /\/v1\/invigilator\/exams/);
   assert.match(read("src/pages/admin-live.html"), /selectCockpitExam/);
   assert.match(adminExtJs, /shared_student_email/);
+  assert.match(mainJs, /Q\$\{idx \+ 1\}\./);
+  assert.match(read("src/pages/admin-live.html"), /isCandidateAllowedInCockpit/);
 });
 

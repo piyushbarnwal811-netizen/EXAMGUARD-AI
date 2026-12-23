@@ -305,16 +305,33 @@ async def ingest_violation_log(
     auto_warning_message = None
     try:
         from app.api.invigilator_ws import dispatch_auto_warning, hub
+        from app.db.models import Exam
 
         sid_str = str(session.id if session else (payload.sessionId or student_id))
+        resolved_inst_id = (
+            session.institute_id
+            if (session and session.institute_id is not None)
+            else (institute_id if institute_id is not None else student.institute_id)
+        )
+        resolved_exam_bucket = str(payload.examId or "ALL")
+        if session and session.exam_id is not None:
+            exam_row = await db.get(Exam, int(session.exam_id))
+            if exam_row:
+                if resolved_inst_id is None and exam_row.institute_id is not None:
+                    resolved_inst_id = exam_row.institute_id
+                if exam_row.slug and resolved_exam_bucket in {"ALL", "exam_default", str(session.exam_id), ""}:
+                    resolved_exam_bucket = exam_row.slug
+
         cand_state = hub.find_candidate("ALL", sid_str) or hub.get_or_create_candidate(
-            exam_id=str(payload.examId or "ALL"),
+            exam_id=resolved_exam_bucket,
             session_id=sid_str,
             candidate_id=str(student_id),
             roll_no=str(student.roll_no or "N/A"),
             name=str(student.name or "Candidate"),
-            institute_id=institute_id,
+            institute_id=resolved_inst_id,
         )
+        if cand_state.institute_id is None and resolved_inst_id is not None:
+            cand_state.institute_id = resolved_inst_id
         cand_state.trust_score = float(verified_trust_score)
         cand_state.latest_violation = payload.violationType
         cand_state.last_heartbeat = now
@@ -323,13 +340,13 @@ async def ingest_violation_log(
         if payload.snapshot and not cand_state.thumbnail_base64:
             cand_state.thumbnail_base64 = payload.snapshot
         await hub.broadcast_to_invigilators(
-            str(payload.examId or "ALL"),
+            resolved_exam_bucket,
             {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
-            institute_id=institute_id,
+            institute_id=resolved_inst_id,
         )
         if is_auto_terminated:
             await hub.send_to_candidate(
-                str(payload.examId or "ALL"),
+                resolved_exam_bucket,
                 sid_str,
                 {
                     "type": "FORCE_TERMINATE",
@@ -338,17 +355,17 @@ async def ingest_violation_log(
                 },
             )
             await hub.broadcast_to_invigilators(
-                str(payload.examId or "ALL"),
+                resolved_exam_bucket,
                 {
                     "type": "CANDIDATE_TERMINATED",
                     "sessionId": sid_str,
                     "reason": termination_reason or "Auto-terminated due to violations.",
                 },
-                institute_id=institute_id,
+                institute_id=resolved_inst_id,
             )
         else:
             auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
-                exam_id=str(payload.examId or "ALL"),
+                exam_id=resolved_exam_bucket,
                 session_id=sid_str,
                 violation_type=payload.violationType,
             )

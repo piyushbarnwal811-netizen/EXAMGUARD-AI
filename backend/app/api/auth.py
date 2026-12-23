@@ -1191,8 +1191,9 @@ async def coaching_candidate_onboard(
                 student = existing_global_roll
             elif resolved_institute_id is not None:
                 roll_no = f"{roll_no}#I{resolved_institute_id}"[:50]
-        elif resolved_institute_id is None:
-            student = existing_global_roll
+            else:
+                # Never match an unscoped demo session onto another institute's student record
+                roll_no = f"{roll_no}-DEMO-{secrets.token_hex(2).upper()}"[:50]
 
     # Prevent a different candidate inside the same institute from overwriting an existing student's name/session when both type the same roll number
     if student is not None:
@@ -1242,6 +1243,9 @@ async def coaching_candidate_onboard(
         student.name = name
         if student.institute_id is None and resolved_institute_id is not None:
             student.institute_id = resolved_institute_id
+
+    # Serialize concurrent double-tap onboarding for the same student so duplicate sessions/credits never happen
+    await db.execute(select(Student.id).where(Student.id == student.id).with_for_update())
 
     # Prevent duplicate attempts / bypassed locks per exam for this student
     stu_exam_filters = [ExamSession.student_id == student.id]

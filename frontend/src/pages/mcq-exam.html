@@ -577,7 +577,8 @@
   <!-- 4. FLOATING WEBCAM PIP -->
   <div class="mcq-floating-camera" id="floatingCameraBox">
     <video id="cameraPreview" autoplay muted playsinline></video>
-    <button type="button" id="cameraRetryBadge" style="display:none;position:absolute;inset:0;background:rgba(15,23,42,0.92);color:#fbbf24;border:none;font-size:0.65rem;font-weight:700;cursor:pointer;padding:4px;text-align:center;">
+    <button type="button" id="cameraRetryBadge"
+      style="display:none;position:absolute;inset:0;background:rgba(15,23,42,0.92);color:#fbbf24;border:none;font-size:0.65rem;font-weight:700;cursor:pointer;padding:4px;text-align:center;">
       📷 Tap to Start Cam
     </button>
   </div>
@@ -1025,7 +1026,7 @@
           if (raw) return JSON.parse(raw);
           const ck = document.cookie.match(new RegExp(`(?:^|;\\s*)eg_lock_${encodeURIComponent(examId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}=([^;]+)`));
           if (ck && ck[1]) return { state: decodeURIComponent(ck[1]), reason: "" };
-        } catch (_) {}
+        } catch (_) { }
         return null;
       }
 
@@ -1039,9 +1040,12 @@
         }
       }
 
+      let onboardInFlight = false;
+
       // Onboarding Form Submit
       onboardingForm.addEventListener("submit", async function (e) {
         e.preventDefault();
+        if (onboardInFlight) return;
         studentName = document.getElementById("inputStudentName").value.trim();
         studentRoll = document.getElementById("inputStudentRoll").value.trim();
         const contact = document.getElementById("inputStudentContact").value.trim();
@@ -1050,101 +1054,106 @@
           alert("Please enter both Name and Roll Number.");
           return;
         }
-
-        // Pre-warm camera permission immediately inside the trusted user click gesture before API awaits
-        const alreadyDoneLocally = (() => {
-          try {
-            return Boolean(localStorage.getItem(`examguard_completed_${examId}_${studentRoll}`));
-          } catch (_) { return false; }
-        })();
-        if (!alreadyDoneLocally && navigator.mediaDevices?.getUserMedia) {
-          prewarmedCamPromise = requestSingleCameraStream().catch((err) => {
-            console.warn("Prewarm camera attempt failed:", err);
-            return null;
-          });
-        }
-
-        const stopPrewarmedCamera = async () => {
-          try {
-            const s = activeMcqCamStream || (prewarmedCamPromise ? await prewarmedCamPromise : null);
-            if (s) s.getTracks().forEach((t) => t.stop());
-          } catch (_) {}
-          activeMcqCamStream = null;
-          prewarmedCamPromise = null;
-        };
-
-        const submitBtn = onboardingForm.querySelector('button[type="submit"]');
-        const originalBtnHtml = submitBtn ? submitBtn.innerHTML : "";
-        if (submitBtn) {
-          submitBtn.disabled = true;
-          submitBtn.textContent = "⏳ Connecting to Exam Server...";
-        }
-
-        localStorage.setItem("examguard_student_name", studentName);
-        localStorage.setItem("examguard_candidate_name", studentName);
-        localStorage.setItem("examguard_roll_no", studentRoll);
-        localStorage.setItem("examguard_coaching_name", coachingName);
-
-        // Authenticate session with backend (with retry for server wake-up / concurrent burst)
+        onboardInFlight = true;
         try {
-          const apiBase = getApiBase();
-          const res = await fetchWithRetry(`${apiBase}/auth/coaching-candidate-onboard`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: studentName,
-              roll_no: studentRoll,
-              contact: contact,
-              coaching_name: coachingName,
-              exam_id: examId,
-              device_id: getPersistentDeviceId() || null,
-            }),
-          }, 4);
-          if (res.status === 409 || res.status === 403) {
+
+          // Pre-warm camera permission immediately inside the trusted user click gesture before API awaits
+          const alreadyDoneLocally = (() => {
+            try {
+              return Boolean(localStorage.getItem(`examguard_completed_${examId}_${studentRoll}`));
+            } catch (_) { return false; }
+          })();
+          if (!alreadyDoneLocally && navigator.mediaDevices?.getUserMedia) {
+            prewarmedCamPromise = requestSingleCameraStream().catch((err) => {
+              console.warn("Prewarm camera attempt failed:", err);
+              return null;
+            });
+          }
+
+          const stopPrewarmedCamera = async () => {
+            try {
+              const s = activeMcqCamStream || (prewarmedCamPromise ? await prewarmedCamPromise : null);
+              if (s) s.getTracks().forEach((t) => t.stop());
+            } catch (_) { }
+            activeMcqCamStream = null;
+            prewarmedCamPromise = null;
+          };
+
+          const submitBtn = onboardingForm.querySelector('button[type="submit"]');
+          const originalBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "⏳ Connecting to Exam Server...";
+          }
+
+          localStorage.setItem("examguard_student_name", studentName);
+          localStorage.setItem("examguard_candidate_name", studentName);
+          localStorage.setItem("examguard_roll_no", studentRoll);
+          localStorage.setItem("examguard_coaching_name", coachingName);
+
+          // Authenticate session with backend (with retry for server wake-up / concurrent burst)
+          try {
+            const apiBase = getApiBase();
+            const res = await fetchWithRetry(`${apiBase}/auth/coaching-candidate-onboard`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: studentName,
+                roll_no: studentRoll,
+                contact: contact,
+                coaching_name: coachingName,
+                exam_id: examId,
+                device_id: getPersistentDeviceId() || null,
+              }),
+            }, 4);
+            if (res.status === 409 || res.status === 403) {
+              await stopPrewarmedCamera();
+              const errData = await res.json().catch(() => ({}));
+              if (res.status === 409 && errData.result) {
+                const r = errData.result;
+                showCompletedReceipt(studentName, studentRoll, coachingName, r.answered_count || 0, r.total_questions || 0, r);
+                return;
+              }
+              const errMsg = String(errData.detail || "");
+              if (errMsg.includes("SESSION_TERMINATED") || errMsg.includes("SESSION_LOCKED")) {
+                applyPersistentExamLockOverlay("TERMINATED", errMsg);
+                return;
+              }
+              if (errMsg.includes("SESSION_FROZEN")) {
+                applyPersistentExamLockOverlay("FROZEN", errMsg);
+                return;
+              }
+              syncExamScheduleGate();
+              alert(errData.detail || "⚠️ Exam access restricted or already submitted.");
+              if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalBtnHtml;
+              }
+              return;
+            }
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            localStorage.setItem("examguard_token", data.access_token);
+            localStorage.setItem("examguard_token_exam_id", examId);
+            localStorage.setItem("examguard_session_id", String(data.session_id));
+            localStorage.setItem("examguard_user_id", String(data.student_id || ""));
+          } catch (err) {
             await stopPrewarmedCamera();
-            const errData = await res.json().catch(() => ({}));
-            if (res.status === 409 && errData.result) {
-              const r = errData.result;
-              showCompletedReceipt(studentName, studentRoll, coachingName, r.answered_count || 0, r.total_questions || 0, r);
-              return;
-            }
-            const errMsg = String(errData.detail || "");
-            if (errMsg.includes("SESSION_TERMINATED") || errMsg.includes("SESSION_LOCKED")) {
-              applyPersistentExamLockOverlay("TERMINATED", errMsg);
-              return;
-            }
-            if (errMsg.includes("SESSION_FROZEN")) {
-              applyPersistentExamLockOverlay("FROZEN", errMsg);
-              return;
-            }
-            syncExamScheduleGate();
-            alert(errData.detail || "⚠️ Exam access restricted or already submitted.");
+            console.warn("Onboarding request failed:", err);
+            alert("⚠️ Exam server se connect hone me samasya aa rahi hai (server wake-up ho sakta hai). Kripya 5 second baad dubara 'Start Proctored Exam' dabayein.");
             if (submitBtn) {
               submitBtn.disabled = false;
               submitBtn.innerHTML = originalBtnHtml;
             }
             return;
           }
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
-          }
-          const data = await res.json();
-          localStorage.setItem("examguard_token", data.access_token);
-          localStorage.setItem("examguard_token_exam_id", examId);
-          localStorage.setItem("examguard_session_id", String(data.session_id));
-          localStorage.setItem("examguard_user_id", String(data.student_id || ""));
-        } catch (err) {
-          await stopPrewarmedCamera();
-          console.warn("Onboarding request failed:", err);
-          alert("⚠️ Exam server se connect hone me samasya aa rahi hai (server wake-up ho sakta hai). Kripya 5 second baad dubara 'Start Proctored Exam' dabayein.");
-          if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.innerHTML = originalBtnHtml;
-          }
-          return;
-        }
 
-        startExam();
+          startExam();
+        } finally {
+          onboardInFlight = false;
+        }
       });
 
       // Start Exam Flow
@@ -1240,11 +1249,11 @@
 
         // Now request wake lock & fullscreen AFTER camera prompt settles so OS prompt never gets dismissed
         if ("wakeLock" in navigator) {
-          navigator.wakeLock.request("screen").catch(() => {});
+          navigator.wakeLock.request("screen").catch(() => { });
         }
         try {
           if (document.documentElement.requestFullscreen) {
-            document.documentElement.requestFullscreen().catch(() => {});
+            document.documentElement.requestFullscreen().catch(() => { });
           }
         } catch (e) { }
 
@@ -1875,7 +1884,7 @@
                 showCompletedReceipt(name, roll, coaching, answered, total, data.result);
                 return;
               }
-            } catch (_) {}
+            } catch (_) { }
             retryScoreBtn.disabled = false;
             retryScoreBtn.textContent = "🔄 Refresh & Load My Result";
           });
@@ -1922,6 +1931,23 @@
           flushAllSelectedAnswers(true);
         }
       });
+      window.addEventListener("pagehide", () => {
+        if (examFinalized) return;
+        const keys = Object.keys(unsyncedAnswers);
+        if (!keys.length) return;
+        const token = localStorage.getItem("examguard_token");
+        if (!token) return;
+        try {
+          fetch(`${getApiBase()}/exam/answers/batch`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              answers: keys.map((qid) => ({ question_id: Number(qid), selected_option: unsyncedAnswers[qid] })),
+            }),
+            keepalive: true,
+          }).catch(() => { });
+        } catch (_) { }
+      });
       window.addEventListener("examguard:force-auto-submit", () => {
         finalizeExam();
       });
@@ -1938,9 +1964,13 @@
         }
 
         // Flush ALL selectedAnswers (not just unsyncedAnswers) before marking EXAM_END
-        await flushAllSelectedAnswers(false);
+        let flushOk = await flushAllSelectedAnswers(false);
+        if (!flushOk) {
+          flushOk = await flushAllSelectedAnswers(true);
+        }
 
         let examResult = null;
+        let submitSynced = false;
         const token = localStorage.getItem("examguard_token");
         if (token) {
           try {
@@ -1949,7 +1979,8 @@
               headers: { Authorization: `Bearer ${token}` },
               keepalive: true,
             }, 4);
-            if (endRes && endRes.ok) {
+            if (endRes && (endRes.ok || endRes.status === 409)) {
+              submitSynced = true;
               const endData = await endRes.json().catch(() => null);
               if (endData && endData.result) {
                 examResult = endData.result;
@@ -1961,10 +1992,22 @@
               });
               if (fallbackSt && fallbackSt.ok) {
                 const stJson = await fallbackSt.json().catch(() => null);
+                if (stJson && stJson.is_submitted) submitSynced = true;
                 if (stJson && stJson.result) examResult = stJson.result;
               }
             }
           } catch (_) { }
+        }
+
+        if (token && !submitSynced && Object.keys(selectedAnswers).length > 0 && !flushOk) {
+          examFinalized = false;
+          if (btnConfirmSubmit) {
+            btnConfirmSubmit.disabled = false;
+            btnConfirmSubmit.textContent = "🔄 Retry Final Submit";
+          }
+          alert("⚠️ Internet ya server slow hone ke karan kuch answers upload nahi ho paaye. Kripya dubara 'Retry Final Submit' dabayein taki aapka data miss na ho.");
+          startTimer();
+          return;
         }
 
         const total = maxAttemptQuestions > 0 ? Math.min(questions.length, maxAttemptQuestions) : questions.length;
@@ -1996,13 +2039,23 @@
           } catch (_) { }
         }
 
+        function clearStaleExamSessionTokens() {
+          try {
+            localStorage.removeItem("examguard_token");
+            localStorage.removeItem("examguard_token_exam_id");
+            localStorage.removeItem("examguard_session_id");
+            localStorage.removeItem("token");
+          } catch (_) { }
+        }
+
         if (!token || !storedRoll) {
           if (localLock && localLock.state === "FROZEN") {
             applyPersistentExamLockOverlay("FROZEN", localLock.reason);
           }
           return;
         }
-        if (tokenExamId && tokenExamId !== examId) {
+        if (tokenExamId && examId !== "exam_default" && tokenExamId !== examId) {
+          clearStaleExamSessionTokens();
           if (localLock && localLock.state === "FROZEN") {
             applyPersistentExamLockOverlay("FROZEN", localLock.reason);
           }
@@ -2016,6 +2069,7 @@
           if (res.ok) {
             const data = await res.json();
             if (data.exam_slug && examId !== "exam_default" && data.exam_slug !== examId) {
+              clearStaleExamSessionTokens();
               return;
             }
             if (typeof data.trust_score === "number") {

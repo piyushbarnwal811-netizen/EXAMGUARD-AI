@@ -623,6 +623,31 @@
           return;
         }
 
+        function getCallerScopeFromToken() {
+          try {
+            const rawToken = localStorage.getItem("examguard_admin_token") || localStorage.getItem("examguard_token") || "";
+            const parts = rawToken.split(".");
+            if (parts.length < 2) return { isSuperAdmin: false, instituteId: null };
+            const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+            const payload = JSON.parse(atob(base64));
+            const isSuper = payload.role === "super_admin" || Boolean(payload.is_super_admin);
+            const instId = payload.institute_id !== undefined && payload.institute_id !== null
+              ? Number(payload.institute_id)
+              : null;
+            return { isSuperAdmin: isSuper, instituteId: Number.isFinite(instId) ? instId : null };
+          } catch (_) {
+            return { isSuperAdmin: false, instituteId: null };
+          }
+        }
+        const callerScope = getCallerScopeFromToken();
+        function isCandidateAllowedInCockpit(cand) {
+          if (!cand) return false;
+          if (callerScope.isSuperAdmin) return true;
+          if (callerScope.instituteId === null) return false;
+          if (cand.instituteId === undefined || cand.instituteId === null) return false;
+          return Number(cand.instituteId) === callerScope.instituteId;
+        }
+
         let autoWarnEnabled = localStorage.getItem("examguard_auto_warn") !== "false";
         const autoWarnCandidateCooldowns = new Map();
         const AUTO_WARN_MESSAGES = {
@@ -1092,6 +1117,7 @@
                 if (data.type === "INITIAL_MATRIX_STATE" && data.candidates && data.candidates.length) {
                   const map = new Map(candidates.map(c => [String(c.sessionId), c]));
                   data.candidates.forEach(c => {
+                    if (!isCandidateAllowedInCockpit(c)) return;
                     const key = String(c.sessionId);
                     map.set(key, mergeCandidateState(map.get(key), c));
                   });
@@ -1099,6 +1125,7 @@
                   renderMatrix();
                 } else if (data.type === "CANDIDATE_HEARTBEAT" && data.candidate) {
                   const cand = data.candidate;
+                  if (!isCandidateAllowedInCockpit(cand)) return;
                   const idx = candidates.findIndex(c => c.sessionId === cand.sessionId);
                   if (idx >= 0) {
                     candidates[idx] = mergeCandidateState(candidates[idx], cand);
@@ -1276,6 +1303,7 @@
             if (Array.isArray(payload.candidates)) {
               const map = new Map(candidates.map(c => [String(c.sessionId), c]));
               payload.candidates.forEach(c => {
+                if (!isCandidateAllowedInCockpit(c)) return;
                 const prev = map.get(String(c.sessionId));
                 map.set(String(c.sessionId), mergeCandidateState(prev, c));
               });

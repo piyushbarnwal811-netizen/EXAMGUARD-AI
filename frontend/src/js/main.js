@@ -2459,11 +2459,11 @@ async function loadAdminMcqs() {
       return;
     }
     holder.innerHTML = questions
-      .map((q) => `
+      .map((q, idx) => `
         <article class="card" style="padding:16px;border-radius:10px;background:rgba(15,23,42,0.6);border:1px solid var(--line);">
           <div style="display:flex;align-items:start;justify-content:space-between;gap:12px;">
             <div style="flex:1;">
-              <strong style="color:#00f2fe;">Q${q.id}.</strong> <span style="font-weight:600;color:#f8fafc;">${escapeHtml(q.question)}</span>
+              <strong style="color:#00f2fe;">Q${idx + 1}.</strong> <span style="font-weight:600;color:#f8fafc;">${escapeHtml(q.question)}</span>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;font-size:0.85rem;color:#cbd5e1;">
                 <div style="${q.correct_option === 'A' ? 'color:#00e676;font-weight:700;' : ''}"><strong>A:</strong> ${escapeHtml(q.option_a)} ${q.correct_option === 'A' ? '✅' : ''}</div>
                 <div style="${q.correct_option === 'B' ? 'color:#00e676;font-weight:700;' : ''}"><strong>B:</strong> ${escapeHtml(q.option_b)} ${q.correct_option === 'B' ? '✅' : ''}</div>
@@ -2670,7 +2670,9 @@ function wireMcqStudio() {
     });
 
     // Upload & Import Button
-    qs("#btnUploadMcqSheet")?.addEventListener("click", async () => {
+    const uploadBtn = qs("#btnUploadMcqSheet");
+    uploadBtn?.addEventListener("click", async () => {
+      if (uploadBtn.disabled) return;
       if (!selectedSheetFile) {
         showToast("Please choose or drag an Excel (.xlsx) or CSV file first.", "warning");
         return;
@@ -2680,6 +2682,9 @@ function wireMcqStudio() {
         statusEl.innerHTML = `<span style="color:var(--accent);">⏳ Uploading and importing questions...</span>`;
       }
 
+      const origUploadText = uploadBtn.textContent;
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "⏳ Importing...";
       const formData = new FormData();
       formData.append("file", selectedSheetFile);
 
@@ -2693,9 +2698,10 @@ function wireMcqStudio() {
         if (!res.ok) {
           throw new Error(data.detail?.message || data.detail || "Upload failed");
         }
-        showToast(`✅ Successfully imported ${data.imported_count} questions from spreadsheet!`, "success", 4000);
+        const skipNote = data.skipped_count > 0 ? ` (${data.skipped_count} duplicate/invalid skipped)` : "";
+        showToast(`✅ Imported ${data.imported_count} questions${skipNote}!`, "success", 4000);
         if (statusEl) {
-          statusEl.innerHTML = `<span style="color:#00e676;">✅ Imported ${data.imported_count} questions successfully!</span>`;
+          statusEl.innerHTML = `<span style="color:#00e676;">✅ Imported ${data.imported_count} questions${skipNote}!</span>`;
         }
         selectedSheetFile = null;
         fileInput.value = "";
@@ -2706,6 +2712,9 @@ function wireMcqStudio() {
         if (statusEl) {
           statusEl.innerHTML = `<span style="color:var(--warning);">❌ Error: ${err.message}</span>`;
         }
+      } finally {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = origUploadText;
       }
     });
   }
@@ -2721,22 +2730,31 @@ function wireMcqStudio() {
       }
     });
 
-    qs("#btnParsePasteMcq")?.addEventListener("click", async () => {
+    const pasteBtn = qs("#btnParsePasteMcq");
+    pasteBtn?.addEventListener("click", async () => {
+      if (pasteBtn.disabled) return;
       const parsed = parseMcqPasteText(pasteArea.value);
       if (!parsed.length) {
         showToast("No valid questions detected in pasted text. Check format: '1. Q? A) .. B) .. C) .. D) .. Answer: A'", "warning");
         return;
       }
 
+      const origText = pasteBtn.textContent;
+      pasteBtn.disabled = true;
+      pasteBtn.textContent = "⏳ Importing...";
       try {
         showToast(`Importing ${parsed.length} questions...`, "info");
         const res = await postJson("/exam/admin/questions/bulk", parsed);
-        showToast(`✅ Successfully imported ${res.imported_count} questions!`, "success", 4000);
+        const skipNote = res.skipped_count > 0 ? ` (${res.skipped_count} duplicates skipped)` : "";
+        showToast(`✅ Successfully imported ${res.imported_count} questions${skipNote}!`, "success", 4000);
         pasteArea.value = "";
         if (countBadge) countBadge.textContent = "0 Questions Detected";
         loadAdminMcqs();
       } catch (err) {
         showToast(err.message, "warning");
+      } finally {
+        pasteBtn.disabled = false;
+        pasteBtn.textContent = origText;
       }
     });
   }
@@ -2780,8 +2798,11 @@ function wireMcqStudio() {
   });
 
   // Clear All MCQs
-  qs("#btnClearAllMcqs")?.addEventListener("click", async () => {
+  const clearBtn = qs("#btnClearAllMcqs");
+  clearBtn?.addEventListener("click", async () => {
+    if (clearBtn.disabled) return;
     if (confirm("Are you sure you want to DELETE ALL objective questions in the question bank? This action cannot be undone.")) {
+      clearBtn.disabled = true;
       try {
         await apiFetch("/exam/admin/questions/all", {
           method: "DELETE",
@@ -2791,6 +2812,8 @@ function wireMcqStudio() {
         loadAdminMcqs();
       } catch (err) {
         showToast(err.message, "warning");
+      } finally {
+        clearBtn.disabled = false;
       }
     }
   });

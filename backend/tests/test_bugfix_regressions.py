@@ -1444,6 +1444,146 @@ def test_clearing_question_bank_preserves_prior_exam_questions_and_scores(client
     assert stu_res[0]["percentage"] == 80.0
 
 
+def test_strict_cockpit_isolation_and_question_deduplication_fixes(client):
+    """Verify: (1) unscoped & cross-coaching candidates NEVER appear in another coaching cockpit,
+    (2) cleared bank NEVER resurrects global demo questions or duplicates bulk imports, and
+    (3) EXAM_END transitions session status cleanly to SUBMITTED."""
+    from app.api.invigilator_ws import hub
+    from app.core.security import create_access_token
+    from app.db.models import ExamSession, Question
+    from app.db.session import AsyncSessionLocal
+
+    sa_hdr = _super_admin_headers(client)
+
+    # Create 2 separate coaching institutes with credits
+    inst_a = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Cockpit Alpha Inst", "username": "cockpit_alpha", "password": "Password123"},
+    ).json()
+    inst_b = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "Cockpit Beta Inst", "username": "cockpit_beta", "password": "Password123"},
+    ).json()
+    for iid in (inst_a["id"], inst_b["id"]):
+        client.patch(
+            f"/api/super-admin/institutes/{iid}/credits",
+            headers=sa_hdr,
+            json={"action": "set_limit", "test_limit": 20},
+        )
+
+    adm_a_hdr = {"Authorization": f"Bearer {client.post('/api/auth/admin-login', json={'username': 'cockpit_alpha', 'password': 'Password123'}).json()['access_token']}"}
+    adm_b_hdr = {"Authorization": f"Bearer {client.post('/api/auth/admin-login', json={'username': 'cockpit_beta', 'password': 'Password123'}).json()['access_token']}"}
+
+    # Seed global demo question + upload duplicate questions for Alpha
+    async def seed_global_q():
+        async with AsyncSessionLocal() as db:
+            db.add(Question(
+                institute_id=None,
+                exam_id=None,
+                question_text="Legacy Unscoped Global CPU Question?",
+                option_a="A", option_b="B", option_c="C", option_d="D", correct_option="A",
+            ))
+            await db.commit()
+
+    asyncio.run(seed_global_q())
+
+    dup_batch = [
+        {"question_text": "Alpha Physics Q1", "option_a": "1", "option_b": "2", "option_c": "3", "option_d": "4", "correct_option": "A"},
+        {"question_text": "Alpha Physics Q1", "option_a": "1", "option_b": "2", "option_c": "3", "option_d": "4", "correct_option": "A"},
+        {"question_text": "Alpha Physics Q2", "option_a": "1", "option_b": "2", "option_c": "3", "option_d": "4", "correct_option": "B"},
+    ]
+    b1 = client.post("/api/exam/admin/questions/bulk", headers=adm_a_hdr, json=dup_batch).json()
+    assert b1["imported_count"] == 2
+    assert b1["skipped_count"] == 1
+    b2 = client.post("/api/exam/admin/questions/bulk", headers=adm_a_hdr, json=dup_batch).json()
+    assert b2["imported_count"] == 0
+    assert b2["skipped_count"] == 3
+    assert len(client.get("/api/exam/admin/questions", headers=adm_a_hdr).json()) == 2
+
+    # Cleared bank for Beta -> student questions must NOT pull global unscoped CPU question
+    assert len(client.get("/api/exam/admin/questions", headers=adm_b_hdr).json()) == 0
+
+    ex_a = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_a_hdr,
+        json={"coaching_name": "Cockpit Alpha Inst", "exam_title": "Alpha Live Test", "duration_minutes": 45},
+    ).json()
+    ex_b = client.post(
+        "/api/exam/admin/publish-coaching-exam",
+        headers=adm_b_hdr,
+        json={"coaching_name": "Cockpit Beta Inst", "exam_title": "Beta Empty Test", "duration_minutes": 45},
+    ).json()
+
+    onb_a = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Alpha Kid", "roll_no": "A-101", "coaching_name": "Cockpit Alpha Inst", "exam_id": ex_a["slug"]},
+    ).json()
+    onb_b = client.post(
+        "/api/auth/coaching-candidate-onboard",
+        json={"name": "Beta Kid", "roll_no": "B-202", "coaching_name": "Cockpit Beta Inst", "exam_id": ex_b["slug"]},
+    ).json()
+
+    # Beta student gets 0 questions (NOT legacy global CPU question!)
+    assert client.get("/api/exam/questions", headers={"Authorization": f"Bearer {onb_b['access_token']}"}).json() == []
+
+    # Inject an unscoped candidate (institute_id=None) into hub to verify it NEVER leaks to Alpha or Beta
+    hub.get_or_create_candidate(
+        exam_id="ALL",
+        session_id="unscoped-999",
+        candidate_id="999",
+        roll_no="ORPHAN-999",
+        name="Unscoped Ghost Student",
+        institute_id=None,
+    )
+
+    # Alpha candidate sends heartbeat with generic examId="ALL" -> server pins to ex_a["slug"] & Alpha institute
+    client.post(
+        "/api/v1/invigilator/heartbeat",
+        headers={"Authorization": f"Bearer {onb_a['access_token']}"},
+        json={"examId": "ALL", "trustScore": 92.0},
+    )
+
+    # Alpha matrix shows ONLY Alpha Kid (never Beta Kid, never Unscoped Ghost)
+    mat_a_all = client.get("/api/v1/invigilator/ALL/matrix", headers=adm_a_hdr).json()["candidates"]
+    assert {c["rollNo"] for c in mat_a_all} == {"A-101"}
+
+    # Beta matrix shows ONLY Beta Kid (never Alpha Kid, never Unscoped Ghost)
+    mat_b_all = client.get("/api/v1/invigilator/ALL/matrix", headers=adm_b_hdr).json()["candidates"]
+    assert {c["rollNo"] for c in mat_b_all} == {"B-202"}
+
+    # Beta CANNOT read Alpha's exam matrix or intervene on Alpha's session
+    assert client.get(f"/api/v1/invigilator/{ex_a['slug']}/matrix", headers=adm_b_hdr).status_code == 403
+    assert client.post(
+        f"/api/v1/invigilator/{ex_a['slug']}/intervene",
+        headers=adm_b_hdr,
+        json={"action": "FREEZE", "sessionId": str(onb_a["session_id"]), "reason": "Cross tenant"},
+    ).status_code == 403
+
+    # Also verify non-super-admin coaching token without institute_id is rejected from /ws/invigilator
+    bad_inv_token = create_access_token({"sub": "rogue-teacher", "role": "teacher"})
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/api/ws/invigilator/ALL?role=invigilator&token={bad_inv_token}") as ws:
+            ws.receive_text()
+
+    # Verify Alpha student EXAM_END persists status="SUBMITTED"
+    assert client.post(
+        "/api/exam/timestamp?event=EXAM_END",
+        headers={"Authorization": f"Bearer {onb_a['access_token']}"},
+    ).status_code == 200
+
+    async def check_status():
+        async with AsyncSessionLocal() as db:
+            sess = await db.get(ExamSession, int(onb_a["session_id"]))
+            return sess.status, sess.end_time
+
+    st, et = asyncio.run(check_status())
+    assert st == "SUBMITTED"
+    assert et is not None
+
+
+
 
 
 

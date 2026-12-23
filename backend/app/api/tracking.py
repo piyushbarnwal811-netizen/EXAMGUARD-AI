@@ -145,19 +145,31 @@ async def log_event(
     if penalty > 0.0:
         try:
             from app.api.invigilator_ws import dispatch_auto_warning, hub
+            from app.db.models import Exam
 
             inst_id = session.institute_id if session else subject.get("institute_id")
             sid_str = str(session.id if session else student_id)
             roll_no = str(subject.get("roll_no") or "Candidate")
             cand_name = str(subject.get("candidate_name") or subject.get("name") or roll_no)
+            exam_bucket = str(session.exam_id) if session and session.exam_id else "ALL"
+            if session and session.exam_id is not None:
+                exam_row = await db.get(Exam, int(session.exam_id))
+                if exam_row:
+                    if inst_id is None and exam_row.institute_id is not None:
+                        inst_id = exam_row.institute_id
+                    if exam_row.slug:
+                        exam_bucket = exam_row.slug
+            resolved_inst_int = int(inst_id) if inst_id is not None else None
             cand_state = hub.find_candidate("ALL", sid_str) or hub.get_or_create_candidate(
-                exam_id=str(session.exam_id or "ALL") if session else "ALL",
+                exam_id=exam_bucket,
                 session_id=sid_str,
                 candidate_id=str(student_id),
                 roll_no=roll_no,
                 name=cand_name,
-                institute_id=int(inst_id) if inst_id is not None else None,
+                institute_id=resolved_inst_int,
             )
+            if cand_state.institute_id is None and resolved_inst_int is not None:
+                cand_state.institute_id = resolved_inst_int
             if session:
                 cand_state.trust_score = min(float(cand_state.trust_score), float(session.trust_score))
             else:
@@ -165,11 +177,10 @@ async def log_event(
             cand_state.latest_violation = payload.event_type
             cand_state.last_heartbeat = timestamp
 
-            exam_bucket = str(session.exam_id) if session and session.exam_id else "ALL"
             await hub.broadcast_to_invigilators(
                 exam_bucket,
                 {"type": "CANDIDATE_HEARTBEAT", "candidate": cand_state.to_dict()},
-                institute_id=int(inst_id) if inst_id is not None else None,
+                institute_id=resolved_inst_int,
             )
 
             if payload.event_type in {
@@ -192,7 +203,7 @@ async def log_event(
                         "message": f"Candidate {cand_name} ({roll_no}) triggered {payload.event_type.replace('_', ' ').title()}!",
                         "timestamp": timestamp.isoformat(),
                     },
-                    institute_id=int(inst_id) if inst_id is not None else None,
+                    institute_id=resolved_inst_int,
                 )
             auto_warning_sent, auto_warning_message = await dispatch_auto_warning(
                 exam_id=exam_bucket,
