@@ -125,8 +125,8 @@ def _sorted_cases(problem: CodingProblem) -> list[CodingTestCase]:
 
 
 def _enabled_languages(problem: CodingProblem) -> list[str]:
-    raw = (problem.enabled_languages or "python,cpp,java").strip()
-    available = {"python", "cpp", "java"}
+    raw = (problem.enabled_languages or "python,cpp,java,c,javascript").strip()
+    available = {"python", "cpp", "java", "c", "javascript"}
     parsed = [item.strip().lower() for item in raw.split(",") if item.strip()]
     return [language for language in parsed if language in available]
 
@@ -149,6 +149,10 @@ def _problem_out(problem: CodingProblem) -> CodingProblemOut:
         starter_code["cpp"] = problem.starter_code_cpp
     if "java" in enabled:
         starter_code["java"] = problem.starter_code_java
+    if "c" in enabled:
+        starter_code["c"] = problem.starter_code_c
+    if "javascript" in enabled:
+        starter_code["javascript"] = problem.starter_code_javascript
 
     return CodingProblemOut(
         id=problem.id,
@@ -177,6 +181,8 @@ def _problem_admin_out(problem: CodingProblem) -> CodingProblemAdminOut:
         starter_code_python=problem.starter_code_python,
         starter_code_cpp=problem.starter_code_cpp,
         starter_code_java=problem.starter_code_java,
+        starter_code_c=problem.starter_code_c,
+        starter_code_javascript=problem.starter_code_javascript,
         test_cases=[
             CodingTestCaseAdminOut(
                 id=test_case.id,
@@ -402,6 +408,8 @@ def _starter_for_language(problem: CodingProblem, language: str) -> str:
         "python": problem.starter_code_python,
         "cpp": problem.starter_code_cpp,
         "java": problem.starter_code_java,
+        "c": problem.starter_code_c,
+        "javascript": problem.starter_code_javascript,
     }.get(language, "")
 
 
@@ -480,6 +488,8 @@ def _apply_problem_payload(
     problem.starter_code_python = payload.starter_code_python
     problem.starter_code_cpp = payload.starter_code_cpp
     problem.starter_code_java = payload.starter_code_java
+    problem.starter_code_c = payload.starter_code_c
+    problem.starter_code_javascript = payload.starter_code_javascript
     problem.enabled_languages = ",".join(payload.enabled_languages)
     problem.order_index = order_index
 
@@ -564,6 +574,8 @@ async def _save_admin_problem_set(
                 starter_code_python=payload.starter_code_python,
                 starter_code_cpp=payload.starter_code_cpp,
                 starter_code_java=payload.starter_code_java,
+                starter_code_c=payload.starter_code_c,
+                starter_code_javascript=payload.starter_code_javascript,
                 enabled_languages=",".join(payload.enabled_languages),
                 order_index=order_index,
                 max_score=100,

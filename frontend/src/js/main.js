@@ -749,11 +749,11 @@ function renderInlineMcqInstantResultCard(result, fallbackAnswered, fallbackTota
         </button>
         <div id="mainResultBdList" style="display:none;margin-top:10px;max-height:320px;overflow-y:auto;gap:8px;flex-direction:column;">
           ${bd.map((item) => {
-            const isOk = item.status === "CORRECT";
-            const isWrong = item.status === "WRONG";
-            const col = isOk ? "rgba(52,211,153,0.45)" : isWrong ? "rgba(248,113,113,0.45)" : "rgba(148,163,184,0.28)";
-            const badge = isOk ? "✅ Sahi" : isWrong ? "❌ Galat" : "⏭️ Skipped";
-            return `
+      const isOk = item.status === "CORRECT";
+      const isWrong = item.status === "WRONG";
+      const col = isOk ? "rgba(52,211,153,0.45)" : isWrong ? "rgba(248,113,113,0.45)" : "rgba(148,163,184,0.28)";
+      const badge = isOk ? "✅ Sahi" : isWrong ? "❌ Galat" : "⏭️ Skipped";
+      return `
               <div style="background:rgba(15,23,42,0.85);border:1px solid ${col};border-radius:10px;padding:10px 12px;">
                 <div style="display:flex;justify-content:space-between;font-size:0.8rem;"><strong>Q${Number(item.q_no)}</strong><span>${badge}</span></div>
                 <div style="font-size:0.84rem;color:#f1f5f9;margin-top:4px;">${escapeHtml(item.question || "")}</div>
@@ -762,7 +762,7 @@ function renderInlineMcqInstantResultCard(result, fallbackAnswered, fallbackTota
                 </div>
               </div>
             `;
-          }).join("")}
+    }).join("")}
         </div>
       </div>
     `
@@ -850,15 +850,15 @@ async function showMcqSectionSummaryModal() {
       try {
         const stData = await getJson("/exam/session-status");
         if (stData && stData.result) instantResult = stData.result;
-      } catch (_e2) {}
+      } catch (_e2) { }
     }
   }
   try {
     window.ExamGuardDesktop?.notifyExamSubmitted?.();
     window.ExamGuardLockdown?.markSubmitted?.();
     window.ExamGuardMobileLockdown?.deactivate?.();
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  } catch (_e) {}
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
+  } catch (_e) { }
   setStatus("Exam submitted! Instant result ready.", "success");
   renderInlineMcqInstantResultCard(instantResult, answered, total);
 }
@@ -1871,7 +1871,7 @@ async function saveContestSchedule(event) {
 
 function defaultProblemData() {
   return {
-    enabled_languages: ["python", "cpp", "java"],
+    enabled_languages: ["python", "cpp", "java", "c", "javascript"],
     title: "Sum of Two Numbers",
     statement: "Given two integers A and B, read them from standard input and print their sum.",
     input_format: "The input contains two integers A and B separated by whitespace.",
@@ -1903,6 +1903,21 @@ function defaultProblemData() {
       "        long b = sc.nextLong();\n" +
       "        System.out.println(a + b);\n" +
       "    }\n" +
+      "}\n",
+    starter_code_c:
+      "#include <stdio.h>\n\n" +
+      "int main(void) {\n" +
+      "    long long a, b;\n" +
+      "    if (scanf(\"%lld %lld\", &a, &b) == 2) {\n" +
+      "        printf(\"%lld\\n\", a + b);\n" +
+      "    }\n" +
+      "    return 0;\n" +
+      "}\n",
+    starter_code_javascript:
+      "const fs = require('fs');\n" +
+      "const tokens = fs.readFileSync(0, 'utf8').trim().split(/\\s+/);\n" +
+      "if (tokens.length >= 2) {\n" +
+      "    console.log(Number(tokens[0]) + Number(tokens[1]));\n" +
       "}\n",
     test_cases: [
       ["2 3", "5", true],
@@ -1951,6 +1966,16 @@ function genericStarterCode() {
       "        // Write your solution here.\n" +
       "    }\n" +
       "}\n",
+    starter_code_c:
+      "#include <stdio.h>\n\n" +
+      "int main(void) {\n" +
+      "    // Write your solution here.\n" +
+      "    return 0;\n" +
+      "}\n",
+    starter_code_javascript:
+      "const fs = require('fs');\n" +
+      "const input = fs.readFileSync(0, 'utf8').trim();\n" +
+      "// Write your solution here.\n",
   };
 }
 
@@ -1977,7 +2002,7 @@ function normalizeProblemDraft(problem = null, index = 0) {
     order_index: Number(data.order_index || index + 1),
     enabled_languages: Array.isArray(data.enabled_languages) && data.enabled_languages.length
       ? data.enabled_languages
-      : ["python", "cpp", "java"],
+      : ["python", "cpp", "java", "c", "javascript"],
     test_cases: normalizeTestCases(data.test_cases || []),
   };
 }
@@ -1993,6 +2018,8 @@ function readProblemFormDraft() {
   if (qs("#enablePython")?.checked) enabledLanguages.push("python");
   if (qs("#enableCpp")?.checked) enabledLanguages.push("cpp");
   if (qs("#enableJava")?.checked) enabledLanguages.push("java");
+  if (qs("#enableC")?.checked) enabledLanguages.push("c");
+  if (qs("#enableJavascript")?.checked) enabledLanguages.push("javascript");
 
   return {
     id: adminProblemDrafts[activeProblemIndex]?.id || null,
@@ -2005,6 +2032,8 @@ function readProblemFormDraft() {
     starter_code_python: qs("#starterPython")?.value || "",
     starter_code_cpp: qs("#starterCpp")?.value || "",
     starter_code_java: qs("#starterJava")?.value || "",
+    starter_code_c: qs("#starterC")?.value || "",
+    starter_code_javascript: qs("#starterJavascript")?.value || "",
     enabled_languages: enabledLanguages,
     test_cases: testCases,
   };
@@ -2126,7 +2155,7 @@ function setProblemForm(data) {
 
   const enabled = Array.isArray(problem.enabled_languages)
     ? problem.enabled_languages
-    : ["python", "cpp", "java"];
+    : ["python", "cpp", "java", "c", "javascript"];
   const selected = new Set(enabled);
 
   qs("#problemTitle").value = problem.title || "";
@@ -2137,9 +2166,13 @@ function setProblemForm(data) {
   qs("#enablePython").checked = selected.has("python");
   qs("#enableCpp").checked = selected.has("cpp");
   qs("#enableJava").checked = selected.has("java");
+  if (qs("#enableC")) qs("#enableC").checked = selected.has("c");
+  if (qs("#enableJavascript")) qs("#enableJavascript").checked = selected.has("javascript");
   qs("#starterPython").value = problem.starter_code_python || "";
   qs("#starterCpp").value = problem.starter_code_cpp || "";
   qs("#starterJava").value = problem.starter_code_java || "";
+  if (qs("#starterC")) qs("#starterC").value = problem.starter_code_c || "";
+  if (qs("#starterJavascript")) qs("#starterJavascript").value = problem.starter_code_javascript || "";
   syncStarterVisibility();
   renderTestCaseInputs(problem.test_cases || []);
 }
@@ -2149,11 +2182,20 @@ function syncStarterVisibility() {
     python: qs("#enablePython")?.checked,
     cpp: qs("#enableCpp")?.checked,
     java: qs("#enableJava")?.checked,
+    c: qs("#enableC")?.checked,
+    javascript: qs("#enableJavascript")?.checked,
+  };
+  const textareaIds = {
+    python: "#starterPython",
+    cpp: "#starterCpp",
+    java: "#starterJava",
+    c: "#starterC",
+    javascript: "#starterJavascript",
   };
 
-  ["python", "cpp", "java"].forEach((language) => {
+  Object.keys(textareaIds).forEach((language) => {
     const field = qs(`[data-language-field="${language}"]`);
-    const textarea = qs(`#starter${language === "cpp" ? "Cpp" : language.charAt(0).toUpperCase() + language.slice(1)}`);
+    const textarea = qs(textareaIds[language]);
     if (!field || !textarea) return;
 
     const enabled = Boolean(mapping[language]);
@@ -2234,6 +2276,8 @@ function generatedQuestionToProblem(question) {
     starter_code_python: question.starter_code_python || starters.starter_code_python,
     starter_code_cpp: question.starter_code_cpp || starters.starter_code_cpp,
     starter_code_java: question.starter_code_java || starters.starter_code_java,
+    starter_code_c: question.starter_code_c || starters.starter_code_c,
+    starter_code_javascript: question.starter_code_javascript || starters.starter_code_javascript,
     test_cases: normalizeGeneratedTestCases(question),
   };
 }
@@ -2402,6 +2446,8 @@ function validateProblemDraft(problem, index = 0) {
     starter_code_python: enabledLanguages.includes("python") ? (problem.starter_code_python || "").trim() : "",
     starter_code_cpp: enabledLanguages.includes("cpp") ? (problem.starter_code_cpp || "").trim() : "",
     starter_code_java: enabledLanguages.includes("java") ? (problem.starter_code_java || "").trim() : "",
+    starter_code_c: enabledLanguages.includes("c") ? (problem.starter_code_c || "").trim() : "",
+    starter_code_javascript: enabledLanguages.includes("javascript") ? (problem.starter_code_javascript || "").trim() : "",
     enabled_languages: enabledLanguages,
     test_cases: testCases,
   };
@@ -2412,7 +2458,7 @@ function validateProblemDraft(problem, index = 0) {
     }
   });
   enabledLanguages.forEach((language) => {
-    const key = `starter_code_${language === "cpp" ? "cpp" : language}`;
+    const key = `starter_code_${language}`;
     if (!payload[key]) {
       throw new Error(`${label}: Starter code is required for ${language}.`);
     }
@@ -3458,6 +3504,8 @@ document.addEventListener("DOMContentLoaded", () => {
   qs("#enablePython")?.addEventListener("change", syncStarterVisibility);
   qs("#enableCpp")?.addEventListener("change", syncStarterVisibility);
   qs("#enableJava")?.addEventListener("change", syncStarterVisibility);
+  qs("#enableC")?.addEventListener("change", syncStarterVisibility);
+  qs("#enableJavascript")?.addEventListener("change", syncStarterVisibility);
   qs("#aiQuestionForm")?.addEventListener("submit", generateAiQuestions);
   qs("[data-add-all-ai-questions]")?.addEventListener("click", addAllAiQuestions);
   qs("[data-ai-question-results]")?.addEventListener("click", (event) => {

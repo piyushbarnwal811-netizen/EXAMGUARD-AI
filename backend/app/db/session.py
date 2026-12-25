@@ -193,6 +193,14 @@ def _ensure_coding_problem_language_column(sync_conn) -> None:
             "ALTER TABLE coding_problems ADD COLUMN enabled_languages "
             "VARCHAR(80) NOT NULL DEFAULT 'python,cpp,java'"
         )
+    if "starter_code_c" not in existing_columns:
+        sync_conn.exec_driver_sql(
+            "ALTER TABLE coding_problems ADD COLUMN starter_code_c TEXT NOT NULL DEFAULT ''"
+        )
+    if "starter_code_javascript" not in existing_columns:
+        sync_conn.exec_driver_sql(
+            "ALTER TABLE coding_problems ADD COLUMN starter_code_javascript TEXT NOT NULL DEFAULT ''"
+        )
 
 
 def _add_columns_if_missing(
@@ -531,6 +539,23 @@ async def _seed_coding_contest() -> None:
                 "        long b = sc.nextLong();\n"
                 "        System.out.println(a + b);\n"
                 "    }\n"
+                "}\n"
+            ),
+            starter_code_c=(
+                "#include <stdio.h>\n\n"
+                "int main(void) {\n"
+                "    long long a, b;\n"
+                "    if (scanf(\"%lld %lld\", &a, &b) == 2) {\n"
+                "        printf(\"%lld\\n\", a + b);\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n"
+            ),
+            starter_code_javascript=(
+                "const fs = require('fs');\n"
+                "const tokens = fs.readFileSync(0, 'utf8').trim().split(/\\s+/);\n"
+                "if (tokens.length >= 2) {\n"
+                "    console.log(Number(tokens[0]) + Number(tokens[1]));\n"
                 "}\n"
             ),
             order_index=1,

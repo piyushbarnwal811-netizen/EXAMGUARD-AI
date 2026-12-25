@@ -651,7 +651,9 @@ class CodingProblem(Base):
     starter_code_python: Mapped[str] = mapped_column(Text, nullable=False)
     starter_code_cpp: Mapped[str] = mapped_column(Text, nullable=False)
     starter_code_java: Mapped[str] = mapped_column(Text, nullable=False)
-    enabled_languages: Mapped[str] = mapped_column(String(80), default="python,cpp,java", nullable=False)
+    starter_code_c: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    starter_code_javascript: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    enabled_languages: Mapped[str] = mapped_column(String(80), default="python,cpp,java,c,javascript", nullable=False)
     order_index: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     max_score: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
 

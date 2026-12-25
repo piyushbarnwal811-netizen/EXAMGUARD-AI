@@ -558,7 +558,9 @@ function setEditorLanguage(language) {
     python: "python",
     cpp: "cpp",
     java: "java",
-  }[language];
+    c: "c",
+    javascript: "javascript",
+  }[language] || "plaintext";
   window.monaco.editor.setModelLanguage(codingState.editor.getModel(), monacoLanguage);
 }
 

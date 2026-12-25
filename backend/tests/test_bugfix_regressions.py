@@ -1588,6 +1588,125 @@ def test_strict_cockpit_isolation_and_question_deduplication_fixes(client):
     assert et is not None
 
 
+def test_coding_contest_supports_c_and_javascript(client):
+    """Verify C and JavaScript are enabled end-to-end across schemas, executor, and contest APIs."""
+    from app.services.coding_executor import LANGUAGE_RUNTIMES
+
+    assert LANGUAGE_RUNTIMES["c"].file_name == "main.c"
+    assert LANGUAGE_RUNTIMES["javascript"].file_name == "main.js"
+
+    sa_hdr = _super_admin_headers(client)
+    inst = client.post(
+        "/api/super-admin/institutes",
+        headers=sa_hdr,
+        json={"name": "C and JS Coding Inst", "username": "cjs_inst", "password": "Password123"},
+    ).json()
+    client.patch(
+        f"/api/super-admin/institutes/{inst['id']}/credits",
+        headers=sa_hdr,
+        json={"operation": "ADD_CREDITS", "amount": 20},
+    )
+    adm_hdr = {
+        "Authorization": f"Bearer {client.post('/api/auth/admin-login', json={'username': 'cjs_inst', 'password': 'Password123'}).json()['access_token']}"
+    }
+
+    now = datetime.now(timezone.utc)
+    sched = client.put(
+        "/api/contest/schedule",
+        headers=adm_hdr,
+        json={
+            "title": "C & JS Coding Test",
+            "start_time": (now - timedelta(minutes=10)).isoformat(),
+            "end_time": (now + timedelta(minutes=50)).isoformat(),
+            "is_published": True,
+        },
+    )
+    assert sched.status_code == 200, sched.text
+
+    test_cases = [
+        {"input_data": "2 3", "expected_output": "5", "is_visible": True},
+        {"input_data": "10 20", "expected_output": "30", "is_visible": True},
+        *[
+            {"input_data": f"{i} {i + 1}", "expected_output": str(2 * i + 1), "is_visible": False}
+            for i in range(1, 9)
+        ],
+    ]
+    save_res = client.put(
+        "/api/contest/problems-admin",
+        headers=adm_hdr,
+        json={
+            "problems": [
+                {
+                    "title": "Add Two Numbers (C & JS)",
+                    "statement": "Print sum of A and B.",
+                    "input_format": "Two integers",
+                    "output_format": "One integer",
+                    "constraints": "1 <= A,B <= 1000",
+                    "enabled_languages": ["c", "javascript"],
+                    "starter_code_c": "#include <stdio.h>\nint main(){return 0;}",
+                    "starter_code_javascript": "const fs = require('fs');\n",
+                    "test_cases": test_cases,
+                }
+            ]
+        },
+    )
+    assert save_res.status_code == 200, save_res.text
+    saved_prob = save_res.json()[0]
+    assert saved_prob["enabled_languages"] == ["c", "javascript"]
+    assert "stdio.h" in saved_prob["starter_code_c"]
+    assert "require('fs')" in saved_prob["starter_code_javascript"]
+
+    # Enroll & log in a student via /auth/student-login (with PIN created directly in institute)
+    from app.core.security import hash_secret
+    from app.db.models import Student
+    from app.db.session import AsyncSessionLocal
+
+    async def make_stu():
+        async with AsyncSessionLocal() as db:
+            db.add(Student(
+                institute_id=inst["id"],
+                name="JS Coder",
+                roll_no="CJS-101",
+                email="cjs101@example.com",
+                secret_pin=hash_secret("654321"),
+                is_pin_used=False,
+                status="ACTIVE",
+            ))
+            await db.commit()
+
+    asyncio.run(make_stu())
+    stu_tok = client.post(
+        "/api/auth/student-login",
+        json={"roll_no": "CJS-101", "pin": "654321"},
+    ).json()["access_token"]
+    stu_hdr = {"Authorization": f"Bearer {stu_tok}"}
+
+    status_res = client.get("/api/contest/status", headers=stu_hdr)
+    assert status_res.status_code == 200, status_res.text
+    prob = status_res.json()["problem"]
+    assert prob["enabled_languages"] == ["c", "javascript"]
+    assert "c" in prob["starter_code"]
+    assert "javascript" in prob["starter_code"]
+
+    # Run JavaScript against visible samples (Node.js local fallback in sandbox)
+    js_code = (
+        "const fs = require('fs');\n"
+        "const [a, b] = fs.readFileSync(0, 'utf8').trim().split(/\\s+/).map(Number);\n"
+        "console.log(a + b);\n"
+    )
+    run_res = client.post(
+        "/api/contest/run-samples",
+        headers=stu_hdr,
+        json={"problem_id": prob["id"], "language": "javascript", "source_code": js_code},
+    )
+    assert run_res.status_code == 200, run_res.text
+    body = run_res.json()
+    assert body["passed_cases"] == 2
+    assert body["total_cases"] == 2
+    assert body["score"] == 100.0
+
+
+
 
 
 

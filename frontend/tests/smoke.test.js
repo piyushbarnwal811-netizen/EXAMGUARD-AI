@@ -360,5 +360,11 @@ test("shared coaching student email login, self-set password, and unified studen
   assert.match(adminExtJs, /shared_student_email/);
   assert.match(mainJs, /Q\$\{idx \+ 1\}\./);
   assert.match(read("src/pages/admin-live.html"), /isCandidateAllowedInCockpit/);
+  assert.match(read("src/pages/exam.html"), /value="c"/);
+  assert.match(read("src/pages/exam.html"), /value="javascript"/);
+  assert.match(read("src/pages/admin.html"), /id="enableC"/);
+  assert.match(read("src/pages/admin.html"), /id="enableJavascript"/);
+  assert.match(mainJs, /starter_code_c/);
+  assert.match(mainJs, /starter_code_javascript/);
 });
 

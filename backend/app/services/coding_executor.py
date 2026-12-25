@@ -48,6 +48,8 @@ LANGUAGE_RUNTIMES: dict[str, LanguageRuntime] = {
     "python": LanguageRuntime("python", "*", "main.py"),
     "cpp": LanguageRuntime("cpp", "*", "main.cpp"),
     "java": LanguageRuntime("java", "*", "Main.java"),
+    "c": LanguageRuntime("c", "*", "main.c"),
+    "javascript": LanguageRuntime("javascript", "*", "main.js"),
 }
 
 _execution_semaphore = asyncio.Semaphore(
@@ -301,6 +303,60 @@ async def _execute_java_locally(
     return run_result.stdout, "", True
 
 
+async def _execute_c_locally(
+    source_code: str,
+    test_case: CodingTestCase,
+    workdir: Path,
+) -> tuple[str, str, bool]:
+    compiler = shutil.which("gcc")
+    if not compiler:
+        return "", "local fallback: gcc is not installed", False
+
+    source_path = workdir / "main.c"
+    output_path = workdir / ("main_c.exe" if os.name == "nt" else "main_c")
+    source_path.write_text(source_code, encoding="utf-8")
+    compile_result = await _run_local_process(
+        [compiler, str(source_path), "-std=c17", "-O2", "-o", str(output_path)],
+        "",
+        workdir,
+        settings.PISTON_COMPILE_TIMEOUT_MS,
+    )
+    if compile_result.timed_out or compile_result.return_code != 0:
+        return "", _local_error("compile", compile_result), False
+
+    run_result = await _run_local_process(
+        [str(output_path)],
+        test_case.input_data,
+        workdir,
+        settings.PISTON_RUN_TIMEOUT_MS,
+    )
+    if run_result.timed_out or run_result.return_code not in (0, None):
+        return run_result.stdout, _local_error("run", run_result), False
+    return run_result.stdout, "", True
+
+
+async def _execute_javascript_locally(
+    source_code: str,
+    test_case: CodingTestCase,
+    workdir: Path,
+) -> tuple[str, str, bool]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return "", "local fallback: Node.js is not installed", False
+
+    source_path = workdir / "main.js"
+    source_path.write_text(source_code, encoding="utf-8")
+    run_result = await _run_local_process(
+        [node_bin, str(source_path)],
+        test_case.input_data,
+        workdir,
+        settings.PISTON_RUN_TIMEOUT_MS,
+    )
+    if run_result.timed_out or run_result.return_code not in (0, None):
+        return run_result.stdout, _local_error("run", run_result), False
+    return run_result.stdout, "", True
+
+
 async def _execute_single_case_locally(
     source_code: str,
     language: str,
@@ -326,6 +382,14 @@ async def _execute_single_case_locally(
             )
         elif language == "java":
             actual_output, error_logs, runnable = await _execute_java_locally(
+                source_code, test_case, workdir
+            )
+        elif language == "c":
+            actual_output, error_logs, runnable = await _execute_c_locally(
+                source_code, test_case, workdir
+            )
+        elif language == "javascript":
+            actual_output, error_logs, runnable = await _execute_javascript_locally(
                 source_code, test_case, workdir
             )
         else:

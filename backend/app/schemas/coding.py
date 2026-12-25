@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-CodeLanguage = Literal["python", "cpp", "java"]
+CodeLanguage = Literal["python", "cpp", "java", "c", "javascript"]
 ContestStatus = Literal["LOCKED", "ACTIVE", "ENDED"]
 CaseVisibility = Literal["VISIBLE", "HIDDEN"]
 CaseStatus = Literal["PASSED", "FAILED"]
@@ -180,6 +180,8 @@ class CodingProblemAdminOut(BaseModel):
     starter_code_python: str
     starter_code_cpp: str
     starter_code_java: str
+    starter_code_c: str = ""
+    starter_code_javascript: str = ""
     test_cases: list[CodingTestCaseAdminOut]
 
 
@@ -192,7 +194,11 @@ class CodingProblemUpdateIn(BaseModel):
     starter_code_python: str = Field(default="", min_length=0, max_length=100_000)
     starter_code_cpp: str = Field(default="", min_length=0, max_length=100_000)
     starter_code_java: str = Field(default="", min_length=0, max_length=100_000)
-    enabled_languages: list[CodeLanguage] = Field(default_factory=lambda: ["python", "cpp", "java"])
+    starter_code_c: str = Field(default="", min_length=0, max_length=100_000)
+    starter_code_javascript: str = Field(default="", min_length=0, max_length=100_000)
+    enabled_languages: list[CodeLanguage] = Field(
+        default_factory=lambda: ["python", "cpp", "java", "c", "javascript"]
+    )
     test_cases: list[CodingTestCaseIn] = Field(..., min_length=10, max_length=10)
 
     @model_validator(mode="after")
@@ -202,7 +208,7 @@ class CodingProblemUpdateIn(BaseModel):
             raise ValueError("Exactly 2 test cases must be marked visible.")
         if not self.enabled_languages:
             raise ValueError("At least one language must be enabled.")
-        allowed = {"python", "cpp", "java"}
+        allowed = {"python", "cpp", "java", "c", "javascript"}
         if set(self.enabled_languages) - allowed:
             raise ValueError("Unsupported language selected.")
 
@@ -210,6 +216,8 @@ class CodingProblemUpdateIn(BaseModel):
             "python": self.starter_code_python,
             "cpp": self.starter_code_cpp,
             "java": self.starter_code_java,
+            "c": self.starter_code_c,
+            "javascript": self.starter_code_javascript,
         }
         for language in self.enabled_languages:
             code = starter_map.get(language, "")

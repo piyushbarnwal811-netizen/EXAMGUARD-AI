@@ -40,6 +40,8 @@ Each object must match this exact structure:
     "starter_code_python": "A scaffold, not the full solution",
     "starter_code_cpp": "A scaffold, not the full solution",
     "starter_code_java": "A scaffold, not the full solution",
+    "starter_code_c": "A scaffold, not the full solution",
+    "starter_code_javascript": "A scaffold, not the full solution",
     "test_cases": [
       {
         "input_data": "stdin input",
@@ -98,6 +100,8 @@ class GeneratedQuestion(BaseModel):
     starter_code_python: str = Field(default="", max_length=100_000)
     starter_code_cpp: str = Field(default="", max_length=100_000)
     starter_code_java: str = Field(default="", max_length=100_000)
+    starter_code_c: str = Field(default="", max_length=100_000)
+    starter_code_javascript: str = Field(default="", max_length=100_000)
     test_cases: list[GeneratedTestCase] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -239,6 +243,18 @@ def _starter_code() -> dict[str, str]:
             "        // TODO: parse input and print the answer.\n"
             "    }\n"
             "}\n"
+        ),
+        "starter_code_c": (
+            "#include <stdio.h>\n\n"
+            "int main(void) {\n"
+            "    // TODO: parse input and print the answer.\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        "starter_code_javascript": (
+            "const fs = require('fs');\n"
+            "const input = fs.readFileSync(0, 'utf8').trim();\n"
+            "// TODO: parse input and print the answer.\n"
         ),
     }
 
