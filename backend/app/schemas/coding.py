@@ -196,9 +196,7 @@ class CodingProblemUpdateIn(BaseModel):
     starter_code_java: str = Field(default="", min_length=0, max_length=100_000)
     starter_code_c: str = Field(default="", min_length=0, max_length=100_000)
     starter_code_javascript: str = Field(default="", min_length=0, max_length=100_000)
-    enabled_languages: list[CodeLanguage] = Field(
-        default_factory=lambda: ["python", "cpp", "java", "c", "javascript"]
-    )
+    enabled_languages: list[CodeLanguage] | None = Field(default=None)
     test_cases: list[CodingTestCaseIn] = Field(..., min_length=10, max_length=10)
 
     @model_validator(mode="after")
@@ -206,6 +204,15 @@ class CodingProblemUpdateIn(BaseModel):
         visible_count = sum(1 for test_case in self.test_cases if test_case.is_visible)
         if visible_count != 2:
             raise ValueError("Exactly 2 test cases must be marked visible.")
+
+        if self.enabled_languages is None:
+            inferred: list[CodeLanguage] = ["python", "cpp", "java"]
+            if self.starter_code_c.strip():
+                inferred.append("c")
+            if self.starter_code_javascript.strip():
+                inferred.append("javascript")
+            self.enabled_languages = inferred
+
         if not self.enabled_languages:
             raise ValueError("At least one language must be enabled.")
         allowed = {"python", "cpp", "java", "c", "javascript"}
