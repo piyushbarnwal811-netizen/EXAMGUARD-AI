@@ -1448,10 +1448,14 @@ def test_strict_cockpit_isolation_and_question_deduplication_fixes(client):
     """Verify: (1) unscoped & cross-coaching candidates NEVER appear in another coaching cockpit,
     (2) cleared bank NEVER resurrects global demo questions or duplicates bulk imports, and
     (3) EXAM_END transitions session status cleanly to SUBMITTED."""
+    import pytest
     from app.api.invigilator_ws import hub
     from app.core.security import create_access_token
     from app.db.models import ExamSession, Question
     from app.db.session import AsyncSessionLocal
+
+    hub.exam_candidates.clear()
+    hub.invigilator_sockets.clear()
 
     sa_hdr = _super_admin_headers(client)
 
@@ -1467,11 +1471,12 @@ def test_strict_cockpit_isolation_and_question_deduplication_fixes(client):
         json={"name": "Cockpit Beta Inst", "username": "cockpit_beta", "password": "Password123"},
     ).json()
     for iid in (inst_a["id"], inst_b["id"]):
-        client.patch(
+        cr = client.patch(
             f"/api/super-admin/institutes/{iid}/credits",
             headers=sa_hdr,
-            json={"action": "set_limit", "test_limit": 20},
+            json={"operation": "ADD_CREDITS", "amount": 20},
         )
+        assert cr.status_code == 200, cr.text
 
     adm_a_hdr = {"Authorization": f"Bearer {client.post('/api/auth/admin-login', json={'username': 'cockpit_alpha', 'password': 'Password123'}).json()['access_token']}"}
     adm_b_hdr = {"Authorization": f"Bearer {client.post('/api/auth/admin-login', json={'username': 'cockpit_beta', 'password': 'Password123'}).json()['access_token']}"}
